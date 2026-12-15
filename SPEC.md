@@ -585,10 +585,21 @@ create → use (exec/read/write/copy/install) → destroy
 - **Cleanup is explicit only — there is no automatic GC.** Sandboxes are
   removed **only** by explicit `sandbox_destroy` / `sandbox_destroy_all`; a
   sandbox persists until explicitly destroyed.
-- **Shutdown-teardown (not automatically wired):** `DestroyAll` runs only via
-  the `sandbox_destroy_all` tool — there is no automatic teardown on server
-  exit, so a process that dies without explicit destroy leaves orphaned
-  containers (no automatic reclamation).
+- **Shutdown-teardown is wired on graceful exit (`cmd/mcp-sandbox/main.go`):**
+  `main()` installs `signal.NotifyContext(context.Background(), os.Interrupt,
+  syscall.SIGTERM)` and `serve()` runs a **single** `defer
+  svc.DestroyAll(context.WithoutCancel(ctx))` on **every** exit path — clean
+  transport end (parent stdio EOF), server error, or context cancellation
+  (SIGINT/SIGTERM) — so live sandbox sessions are not orphaned when the process
+  stops. `context.WithoutCancel` keeps the teardown running even after a signal
+  cancels the run context; a teardown that fails surfaces as a non-zero exit
+  code (logged `shutdown teardown failed`) instead of being silently swallowed.
+  The go-sdk `mcp.Server` has no `Close`/`Shutdown` — only `Run` — so the
+  service owns the teardown hook. **Residual risk:** a process killed with
+  **SIGKILL** (`kill -9`) or a hard crash cannot run the teardown, so in that
+  rare case orphaned containers are cleaned up manually (`docker rm`, or
+  `sandbox_destroy_all` from a fresh run). Explicit destroy remains the only
+  reclamation path on the live steady-state path.
 - **darwin/`sandbox-exec` driver (§7.12):** `sandbox-exec` applies a
   sandbox scheme and **execs** the command into the **same process** — there is
   **no supervisor wrapper and no `AutoRemove` equivalent**. The session id is
@@ -596,7 +607,9 @@ create → use (exec/read/write/copy/install) → destroy
   in-memory record mapping that id to its Create child, whose **process-group
   pid** is the handle `Destroy` tears down (group-wide `SIGTERM` → grace →
   `SIGKILL`, R-6), **idempotently** (`ESRCH` → no-op). A server exit
-  without explicit destroy leaves the sandboxed process tree as an **orphan**.
+  on **graceful** shutdown (signal or parent EOF) runs the same `DestroyAll`
+  teardown, so the sandboxed process tree is **not** orphaned; only an
+  **uncatchable exit (SIGKILL / crash)** leaves it as an **orphan**.
   `req.Timeout` (§6.10) becomes a process-group `SIGTERM` → `SIGKILL`
   cancellation.
 - **State model (X01):** **stateful, per-session, in-memory.** State lives in
@@ -1875,9 +1888,11 @@ no-shell-concat preserved.
   hard kill; it does **not** weaken containment (still sandboxed under SIGTERM,
   termination guaranteed by untrappable SIGKILL) and is bounded (≤ 5s) so a
   hostile SIGTERM-ignoring child cannot delay teardown unboundedly. There is
-  **no `AutoRemove` equivalent**; a server exit
-  without explicit destroy leaves the sandboxed tree as an **orphan** (nothing
-  is left but live processes and any host path the profile granted `rw`).
+  **no `AutoRemove` equivalent**. On **graceful exit** (SIGINT/SIGTERM or parent
+  stdio EOF) the server's shutdown-teardown hook runs `DestroyAll` (§6.6), so
+  the sandboxed tree is torn down rather than orphaned; only an **uncatchable
+  exit (SIGKILL / hard crash)** leaves the tree as an **orphan** (nothing is
+  left but live processes and any host path the profile granted `rw`).
   `req.Timeout` (§6.10) becomes the same group-wide `SIGTERM` → `SIGKILL`
   graceful cancellation.
 - **No live introspection** (`Introspectable` → `ErrCapabilityNotSupported`);
@@ -1951,7 +1966,7 @@ model is distributed across §7.1–§7.11; this block consolidates it.
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Confidentiality** | Stronger: container isolation + read-only rootfs + non-root; host filesystem visible only within `ALLOW_DIRS` (read-only default). Secrets delivered as tmpfs `0600` files, never argv/image/env (§7.3).                                                     |
 | **Integrity**       | Container-internal writes only into writable tmpfs `/tmp` (+ `cwd` when `mode=rw`); host-visible state is protected by read-only mounts and the immutable `Isolation` block.                                                                                |
-| **Availability**    | cgroup resource quotas bound the container; explicit-only cleanup means orphaned containers are possible on server exit without destroy (§6.6).                                                                                         |
+| **Availability**    | cgroup resource quotas bound the container; cleanup is explicit-only (no automatic GC) in steady state, but the server's graceful-exit teardown destroys live sessions on signal/EOF — orphaned containers remain possible only on an uncatchable SIGKILL/crash (§6.6).                                |
 
 ##### Auditor checklist (Docker, filled)
 
@@ -1964,7 +1979,7 @@ model is distributed across §7.1–§7.11; this block consolidates it.
 | Resource budgets?                                          | ✅ cgroup quotas (`Memory`/`NanoCPUs`/`PidsLimit`/`Ulimits`), profile-overridable but never below hardening (§7.1).  |
 | Privilege model (scoped root only)?                        | ✅ `exec -u 0` bounded by immutable block; never `--privileged` (§7.10).                                             |
 | Docker socket access confined?                             | ✅ Documented known limitation (§7.6); never exposed to output/tools.                                                |
-| Cleanup explicit + idempotent?                             | ✅ Explicit `destroy`; `AutoRemove=true`; idempotent (X02); no automatic GC (§6.6).                                  |
+| Cleanup explicit + idempotent?                             | ✅ Explicit `destroy`; `AutoRemove=true`; idempotent (X02); no automatic GC in steady state, plus graceful-exit `DestroyAll` teardown (§6.6).                                   |
 
 **Verdict (Docker S14):** the Docker MVP is the **security target** — a
 kernel-escape boundary with hardened defaults. Residual dominant risks are **D1**
@@ -2002,7 +2017,7 @@ presented as equivalent.
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Confidentiality** | Weakened: no kernel isolation, no uid change, shared host user identity; the SBPL **file** scope is the only confidentiality control. Secrets are never placed in argv/SBPL (S02) but the process shares the host user's view of anything not file-denied. |
 | **Integrity**       | Weakened: a compromised child can write anywhere the SBPL allows (a `cwd.mode=rw` or host `rw` mount) and, without kernel isolation, tamper with host-visible state at operator privilege if SBPL is bypassed.                                             |
-| **Availability**    | Weakened: no resource quotas; explicit-only cleanup means orphaned children are possible on server exit without destroy (§8).                                                                                                                              |
+| **Availability**    | Weakened: no resource quotas; cleanup is explicit-only in steady state, but graceful-exit teardown destroys live sessions on signal/EOF — orphaned children remain possible only on an uncatchable SIGKILL/crash (§8).                                        |
 
 #### Auditor checklist (darwin, filled)
 
@@ -2019,7 +2034,7 @@ presented as equivalent.
 | Resource budgets?                                          | ⚠️ Soft `setrlimit` only; no cgroup quotas (T2).                                                                     |
 | Network isolation?                                         | ⚠️ `network-outbound` deny/allow only; no destination filtering, no namespaces (T6).                                 |
 | Deprecated runtime acknowledged?                           | ✅ `sandbox-exec`/`sandbox_init` deprecated, not guaranteed (see trust zones).                                       |
-| Cleanup explicit + idempotent?                             | ✅ Graceful group teardown `SIGTERM` → grace (≤5s) → `SIGKILL`; idempotent (X02); explicit-only (orphan risk, §8).  |
+| Cleanup explicit + idempotent?                             | ✅ Graceful group teardown `SIGTERM` → grace (≤5s) → `SIGKILL`; idempotent (X02); explicit-only in steady state, plus graceful-exit `DestroyAll` teardown (orphan risk only on SIGKILL/crash, §8). |
 
 **Verdict (S14):** the darwin backend is a **policy-based containment
 convenience**, strictly weaker than the Docker MVP. It is **not** a

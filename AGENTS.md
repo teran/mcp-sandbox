@@ -8,9 +8,11 @@ Guidance for AI agents working in this repository. `AGENTS.md`, like
 
 - An **MCP server** that provides a safe, isolated Docker **sandbox** so a
   model-host client (opencode) can run arbitrary commands **without using the
-  host shell** — per-session, isolated containers. Cleanup is **explicit**: a
-  container is removed only by `sandbox_destroy` / `sandbox_destroy_all` (no
-  automatic GC; see `SPEC.md` §6.6).
+  host shell** — per-session, isolated containers. Cleanup is **explicit**
+  during operation — a container is removed only by `sandbox_destroy` /
+  `sandbox_destroy_all` (no automatic GC; see `SPEC.md` §6.6) — with an
+  automatic **graceful-exit teardown** on server stop (signal/EOF) that destroys
+  live sessions.
 - Implementation language: **Go 1.27.4** (see `go.mod` / `GO_VERSION` in CI)
   (**C02GO/C01GO**).
 - See **[`SPEC.md`](SPEC.md)** for the application-level architecture and the
@@ -204,6 +206,16 @@ transport. **Never** make an outbound/upstream request at startup — no Docker
 connectivity pings, no eager data fetches. Backend `Available()` is evaluated
 **lazily inside `sandbox_create`**, on the first tool call (A02/N35).
 
+> **Exit-time teardown is NOT a startup action.** `main()` installs
+> `signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)`
+> and `serve()` runs `svc.DestroyAll(context.WithoutCancel(ctx))` in a `defer`
+> on every exit path — this is **exit-time** cleanup, not an implicit startup
+> action, so it does **not** violate A02/N35. Startup still performs local
+> wiring only; no outbound/upstream call happens at startup. The teardown is the
+> counterpart to the explicit-destroy contract (§6.6): it closes the
+> graceful-exit (signal/EOF) paths, leaving only the uncatchable SIGKILL/crash
+> path for orphaned sessions.
+
 ### Data & state
 
 - **State model (X01):** **stateful, per-session, in-memory** — sessions live in
@@ -224,9 +236,12 @@ connectivity pings, no eager data fetches. Backend `Available()` is evaluated
   no `sessionDriver` map). The docker
   `dev.teran.sandbox.session` label is therefore **redundant** (the internal id
   _is_ the container id); the `dev.teran.sandbox.owner` label remains.
-- **Session cleanup (explicit only):** sandboxes are removed **only** by
-  explicit `sandbox_destroy` / `sandbox_destroy_all`. There is **no automatic
-  GC** — a sandbox persists until explicitly destroyed.
+- **Session cleanup (explicit only, with graceful-exit teardown):** sandboxes
+   are removed **only** by explicit `sandbox_destroy` / `sandbox_destroy_all` —
+   there is **no automatic GC** on the steady-state path. On **graceful exit**
+   (SIGINT/SIGTERM or parent stdio EOF) the server runs `DestroyAll` (§6.6) to
+   destroy live sessions automatically; only an uncatchable exit (SIGKILL /
+   crash) bypasses this.
 - **Idempotency (X02):** `sandbox_create` = search-before-create;
   `sandbox_destroy`/`destroy_all` = naturally idempotent (no-op on missing).
   Declare `idempotentHint:true` only where a real mechanism exists (N25).

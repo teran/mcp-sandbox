@@ -431,6 +431,16 @@ flowchart LR
 **only** when the model-host calls `sandbox_destroy` / `sandbox_destroy_all`;
 otherwise it persists until then.
 
+**Graceful shutdown.** On exit the server destroys its live sandbox sessions
+automatically: `SIGINT`/`SIGTERM` (and the parent closing the stdio channel)
+trigger a single teardown that runs `sandbox_destroy_all` internally before the
+process stops, so live sandboxes are **not** orphaned when the server is stopped
+normally. Only an **uncatchable exit** (e.g. `kill -9` or a hard crash) bypasses
+this teardown; in that rare case orphaned sandboxes are cleaned up manually.
+Explicit `sandbox_destroy` / `sandbox_destroy_all` remains the way to reclaim
+sandboxes **during** normal operation — there is still no automatic GC on the
+steady-state path.
+
 ## macOS driver (`sandbox-exec` backend)
 
 An **alternative backend** that isolates commands with Apple's **seatbelt
@@ -547,10 +557,12 @@ backend (or an error) is used instead.
 > layer.
 
 > ⚠️ **Warning — lifecycle & leaks (documented contract).** Cleanup is
-> **explicit only** — there is no automatic GC. If the server process exits
-> without an explicit `sandbox_destroy`, any in-flight `sandbox-exec` child
-> processes may be left running. A `destroy` while an `exec` is active must
-> signal the child before dropping the session.
+> **explicit only** — there is no automatic GC. A **graceful** server exit
+> (SIGINT/SIGTERM or parent stdio EOF) destroys all live sandbox sessions
+> automatically, but an **uncatchable exit (`kill -9` / crash)** bypasses the
+> teardown, so any in-flight `sandbox-exec` child processes may be left running.
+> A `destroy` while an `exec` is active must signal the child before dropping
+> the session.
 
 ### Writing a Seatbelt (SBPL) profile
 
