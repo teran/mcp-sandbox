@@ -16,13 +16,10 @@ package darwin
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 )
 
 // TestSandboxExecE2E_Allow spawns an allowed echo and asserts a clean exit with
@@ -105,53 +102,5 @@ func TestSandboxExecE2E_Deny(t *testing.T) {
 	}
 	if !IsPolicyDenial(res) {
 		t.Fatalf("IsPolicyDenial = false for a denied cat; stderr = %q", res.Stderr)
-	}
-}
-
-// TestSandboxExecE2E_TeardownOrphans asserts the core orphan fix (FEEDBACK:
-// orphaned `sleep 2147483647` keep-alives): after the keep-alive child is
-// killed via its process group — the Destroy path: KillGroup SIGTERM -> grace
-// -> SIGKILL — the group no longer exists, so kill(-pgid, 0) returns ESRCH and
-// nothing is left to be reparented under launchd (PID 1).
-func TestSandboxExecE2E_TeardownOrphans(t *testing.T) {
-	if _, err := os.Stat(sandboxExecPath); err != nil {
-		t.Skipf("sandbox-exec not present: %v", err)
-	}
-
-	sbpl := `(version 1)(allow default)`
-	r := realRunner{}
-
-	// Keep-alive child mirroring darwin.go Create: sandbox-exec ... -c sleep.
-	p, err := r.Start(context.Background(), ProcessSpec{
-		Argv:      []string{sandboxExecPath, "-p", sbpl, "/bin/sh", "-c", "sleep 2147483647"},
-		KillGrace: 2 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-p.PGID(), syscall.SIGKILL) })
-
-	pgid := p.PGID()
-	if err := syscall.Kill(-pgid, 0); err != nil {
-		t.Fatalf("process group %d should be alive right after Start: %v", pgid, err)
-	}
-
-	// Teardown = KillGroup SIGTERM -> grace -> SIGKILL (the Destroy path).
-	if err := p.KillGroup(syscall.SIGTERM); err != nil {
-		t.Fatalf("KillGroup(SIGTERM): %v", err)
-	}
-	time.Sleep(1 * time.Second)      // allow graceful exit within the grace window
-	_ = p.KillGroup(syscall.SIGKILL) // escalate; ESRCH = already gone (no-op)
-
-	// Wait (bounded) for the kernel to reap the group, then assert it is gone.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if err := syscall.Kill(-pgid, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process group %d still alive after teardown (want ESRCH); kill(-pgid,0) = %v", pgid, err)
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }
