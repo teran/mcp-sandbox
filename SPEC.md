@@ -48,7 +48,7 @@ widely available container runtime and the fastest path to a safe MVP.
 
 **Language:** Go (**C02GO**), pinned to the latest stable **Go 1.27.5**
 (**C01GO**; pinned version from the external `mcp-server-spec` skill).
-Official MCP SDK: **go-sdk v1.8.0** (**M01**).
+Official MCP SDK: **go-sdk v1.9.1** (**M01**).
 
 ---
 
@@ -245,7 +245,7 @@ and review are aware of where the HITL gate lives.
 ## 5. Protocol surface
 
 The server implements the **`tools`** capability of the MCP protocol via the
-official **go-sdk v1.8.0** (**M01**).
+official **go-sdk v1.9.1** (**M01**).
 
 | MCP capability | Implemented         | Notes                                                                                                                                                                                                                           |
 | -------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2376,7 +2376,7 @@ binaries on GitHub Release). For this Local server there are no registry image
 publications.
 
 **Go / dependency currency (C05/N33):** pinned to latest stable — **Go 1.27.5**,
-**go-sdk v1.8.0**, **logrus v1.10.2** (pinned versions come from the external
+**go-sdk v1.9.1**, **logrus v1.10.2** (pinned versions come from the external
 `mcp-server-spec` skill's `reference/versions.md` — not a repo file).
 **resty.dev/v3** is **not** a current dependency: the server performs no
 outbound HTTP (L02GO applies only when genuine remote HTTP is introduced), and
