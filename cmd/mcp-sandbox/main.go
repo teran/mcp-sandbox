@@ -6,10 +6,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -38,7 +41,14 @@ var (
 var exit = os.Exit
 
 func main() {
-	exit(run(context.Background(), os.Args[1:], os.Stderr))
+	// Wire signal handling so SIGINT/SIGTERM cancel the run context. This lets
+	// serve() reach its shutdown-teardown path (DestroyAll) instead of the
+	// process being torn down with orphaned sandbox sessions left behind
+	// (FEEDBACK: orphaned `sleep 2147483647` keep-alives).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	exit(run(ctx, os.Args[1:], os.Stderr))
 }
 
 // Process exit codes. flag.Parse mirrors the standard library's convention of
@@ -103,22 +113,32 @@ func fail(stderr io.Writer, format string, args ...any) int {
 // substitute a deterministic transport.
 var newStdioTransport = func() mcp.Transport { return &mcp.StdioTransport{} }
 
-// buildServer composes the sandbox service (lazy backend selection + session
-// manager), the declarative tool definitions, the handler-wrapper dependencies
-// and the go-sdk MCP server. It performs local wiring only — no outbound calls
-// happen here (A02/N35); the backend is selected lazily on the first tool call.
-func buildServer(cfg *config.Config, logger *logging.Logger) *mcp.Server {
+// newService constructs the sandbox MCP service: lazy backend selection +
+// session manager, plus the read-on-demand operator-authored profile store
+// (Phase 7). It is a variable so tests can substitute it (mirrors
+// newStdioTransport). The store reads + parses + validates the profiles
+// directory fresh on every Get/List call, so there is NO startup preload here
+// (A02/N35): even a broken/unparsable profiles dir composes a working server,
+// and errors surface lazily on the first profile tool call.
+var newService = func(cfg *config.Config, _ *logging.Logger) *mcpserver.Service {
 	svc := mcpserver.NewService(backend.Default, backend.Config{
 		DockerHost:    cfg.DockerHost,
 		AllowDirs:     cfg.AllowDirs,
 		AllowSymlinks: cfg.AllowSymlinks,
 	})
-	// Wire the read-on-demand operator-authored profile store (Phase 7). The
-	// store reads + parses + validates the profiles directory fresh on every
-	// Get/List call, so there is NO startup preload here (A02/N35): even a
-	// broken/unparsable profiles dir composes a working server, and errors
-	// surface lazily on the first profile tool call.
 	svc.SetProfileStore(applicationprofile.New(cfg.SandboxProfilesDir))
+
+	return svc
+}
+
+// buildServer composes the sandbox service (lazy backend selection + session
+// manager), the declarative tool definitions, the handler-wrapper dependencies
+// and the go-sdk MCP server. It performs local wiring only — no outbound calls
+// happen here (A02/N35); the backend is selected lazily on the first tool call.
+// It also returns the service so the caller can own the shutdown-teardown hook
+// (DestroyAll) — the go-sdk mcp.Server has no Close/Shutdown, only Run.
+func buildServer(cfg *config.Config, logger *logging.Logger) (*mcp.Server, *mcpserver.Service) {
+	svc := newService(cfg, logger)
 	deps := mcpserver.HandlerDependencies(logger)
 
 	// Compute the statically-registered tool surface once and log it (L10/L11):
@@ -132,29 +152,51 @@ func buildServer(cfg *config.Config, logger *logging.Logger) *mcp.Server {
 		logger,
 		tools,
 		deps,
-	)
+	), svc
+}
+
+// shutdownTeardown is the minimal sandbox-service capability serve needs at
+// shutdown: destroy every live session. It is a parameter (not a return value)
+// so go-arch-lint's layer edges hold and it stays testable via injection.
+type shutdownTeardown interface {
+	DestroyAll(ctx context.Context) error
+}
+
+// destroyAll tears down every sandbox session. It is a variable so tests can
+// observe/substitute the teardown hook (mirrors newStdioTransport) without
+// importing backend/domain types into the cmd layer.
+var destroyAll = func(svc shutdownTeardown, ctx context.Context) error {
+	return svc.DestroyAll(ctx)
 }
 
 // serve starts the MCP server over the given transport and blocks until the
-// context is cancelled or the transport ends.
-func serve(ctx context.Context, logger *logging.Logger, cfg *config.Config, transport mcp.Transport) int {
-	server := buildServer(cfg, logger)
+// context is cancelled or the transport ends. On every exit path it invokes the
+// shutdown-teardown hook (DestroyAll) so live sandbox sessions are not orphaned
+// when the process stops (FEEDBACK: orphaned `sleep 2147483647` keep-alives).
+func serve(ctx context.Context, logger *logging.Logger, cfg *config.Config, transport mcp.Transport) (code int) {
+	server, svc := buildServer(cfg, logger)
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- server.Run(ctx, transport)
+	// Shutdown-teardown guarantee: destroy every sandbox session on ALL exit
+	// paths — clean transport end, server error, or context cancellation
+	// (signal). context.WithoutCancel keeps the teardown running even when the
+	// parent context was cancelled by a signal. A teardown that fails to clean
+	// up would leave orphaned sessions behind, so it surfaces as a non-zero
+	// exit code (code = 1) instead of being silently swallowed.
+	defer func() {
+		if err := destroyAll(svc, context.WithoutCancel(ctx)); err != nil {
+			logger.WithField("error", err).Error("shutdown teardown failed")
+			code = 1
+		}
 	}()
 
-	select {
-	case err := <-errCh:
-		if err != nil {
-			logger.WithField("error", err).Error("server terminated")
-
-			return 1
-		}
-
-		return 0
-	case <-ctx.Done():
+	err := server.Run(ctx, transport)
+	// Clean exits: nil error (clean transport end), or the context being
+	// cancelled/timing out (signal, our own deadline). Anything else is a
+	// server failure.
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return 0
 	}
+	logger.WithField("error", err).Error("server terminated")
+
+	return 1
 }

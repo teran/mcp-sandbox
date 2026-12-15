@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -278,8 +279,12 @@ func TestBuildServer_DoesNotLoadAtStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{SandboxProfilesDir: dir}
-	if server := buildServer(cfg, newTestLogger(t)); server == nil {
+	server, svc := buildServer(cfg, newTestLogger(t))
+	if server == nil {
 		t.Fatal("buildServer returned nil server on a broken profiles dir (must not load at startup)")
+	}
+	if svc == nil {
+		t.Fatal("buildServer returned nil service (required for shutdown teardown)")
 	}
 }
 
@@ -294,7 +299,132 @@ func TestBuildServer_WiresProfileStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{SandboxProfilesDir: dir}
-	if server := buildServer(cfg, newTestLogger(t)); server == nil {
+	server, svc := buildServer(cfg, newTestLogger(t))
+	if server == nil {
 		t.Fatal("buildServer returned nil server with a valid profiles dir")
+	}
+	if svc == nil {
+		t.Fatal("buildServer returned nil service with a valid profiles dir")
+	}
+}
+
+// ---- shutdown-teardown tests (FEEDBACK: orphaned `sleep 2147483647`) ----
+//
+// These tests pin the "shutdown teardown guarantee" (SPEC §6.6): whatever the
+// reason serve() exits — the stdio parent died (EOF), a signal cancelled the
+// context, or server.Run returned an error — the shutdown-teardown hook
+// (destroyAll -> svc.DestroyAll) MUST run so live sandbox sessions are not
+// orphaned. The hook is injected (mirrors newStdioTransport) so these tests
+// observe the wiring without importing backend/domain types into the cmd layer
+// (go-arch-lint: cmd must not depend on domain). The real DestroyAll path is
+// covered by infrastructure/mcp/service_test.go and
+// application/session/manager_test.go.
+
+// withDestroyAll runs fn with the injectable destroyAll var substituted with
+// fn2, so serve()'s teardown hook can be observed/forced. The original is
+// restored afterwards.
+func withDestroyAll(t *testing.T, fn2 func(shutdownTeardown, context.Context) error, fn func()) {
+	t.Helper()
+	orig := destroyAll
+	destroyAll = fn2
+	defer func() { destroyAll = orig }()
+	fn()
+}
+
+// eofTransport returns an IOTransport whose reader yields a clean EOF, so
+// server.Run returns nil (the "stdio parent died" path).
+func eofTransport() mcp.Transport {
+	pr, pw := io.Pipe()
+	pw.Close()
+
+	return &mcp.IOTransport{Reader: io.NopCloser(pr), Writer: discardWriteCloser{}}
+}
+
+// TestServe_DestroysAllOnExit pins the primary orphan fix: when the stdio parent
+// disappears (EOF on stdin), serve() exits 0 and invokes the shutdown-teardown
+// hook on its way out.
+func TestServe_DestroysAllOnExit(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "")
+	logger := newTestLogger(t)
+	cfg := &config.Config{}
+
+	called := false
+	withDestroyAll(t, func(svc shutdownTeardown, _ context.Context) error {
+		called = true
+		if svc == nil {
+			t.Error("destroyAll called with nil service")
+		}
+
+		return nil
+	}, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if code := serve(ctx, logger, cfg, eofTransport()); code != 0 {
+			t.Fatalf("code = %d, want 0", code)
+		}
+	})
+
+	if !called {
+		t.Fatal("serve did not invoke the shutdown-teardown hook on EOF exit")
+	}
+}
+
+// TestServe_ShutdownTeardownFailure pins the teardown ERROR branch: a teardown
+// that fails must surface as a non-zero exit code (a shutdown that fails to
+// clean up is a failure) and be logged. Survives a mutation that drops the
+// `code = 1` in the teardown.
+func TestServe_ShutdownTeardownFailure(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "teardown.log")
+	logger, err := logging.New(logging.Options{Level: "error", Filename: logFile, Format: "json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	cfg := &config.Config{}
+
+	withDestroyAll(t, func(shutdownTeardown, context.Context) error {
+		return errors.New("boom")
+	}, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if code := serve(ctx, logger, cfg, eofTransport()); code != 1 {
+			t.Fatalf("code = %d, want 1 (teardown failure must surface)", code)
+		}
+	})
+
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("ReadFile log: %v", err)
+	}
+	if !strings.Contains(string(data), "shutdown teardown failed") {
+		t.Fatalf("expected teardown failure log:\n%s", data)
+	}
+}
+
+// TestServe_ContextCancelled pins the signal/cancellation exit path: when the
+// run context is cancelled (SIGINT/SIGTERM via signal.NotifyContext in main),
+// server.Run returns context.Canceled and serve must exit cleanly (0) after
+// running the teardown hook. The context is cancelled BEFORE serve() so the
+// outcome is deterministic (no real signal, no timer).
+func TestServe_ContextCancelled(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "")
+	logger := newTestLogger(t)
+	cfg := &config.Config{}
+
+	called := false
+	withDestroyAll(t, func(shutdownTeardown, context.Context) error {
+		called = true
+
+		return nil
+	}, func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // cancelled before serve -> Run returns context.Canceled
+		if code := serve(ctx, logger, cfg, eofTransport()); code != 0 {
+			t.Fatalf("code = %d, want 0", code)
+		}
+	})
+
+	if !called {
+		t.Fatal("serve did not invoke the shutdown-teardown hook on context cancellation")
 	}
 }
