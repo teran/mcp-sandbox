@@ -38,7 +38,9 @@ fi
 
 blocked=0
 for id in $found; do
-	if ! echo "$ACCEPTED_IDS" | tr ' ' '\n' | grep -qx "$id"; then
+	# SC2337: grep -q in a pipeline is racy under `set -o pipefail`; feed it
+	# from a here-string so the exit code is deterministic.
+	if ! grep -qx "$id" <<< "$(printf '%s\n' "$ACCEPTED_IDS" | tr ' ' '\n')"; then
 		echo "govulncheck: BLOCKING vulnerability $id (not in the documented accepted set):"
 		blocked=1
 	fi

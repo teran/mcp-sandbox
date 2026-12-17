@@ -35,6 +35,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           go install github.com/fe3dback/go-arch-lint@v1.19.0
           go install mvdan.cc/gofumpt@v0.12.0
+          sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Lint
         run: make lint
 
@@ -79,6 +80,7 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           go install github.com/fe3dback/go-arch-lint@v1.19.0
           go install mvdan.cc/gofumpt@v0.12.0
+          brew install shellcheck
       - name: Lint (incl. darwin-tagged files)
         run: make lint
       - name: Test (darwin — compiles & runs //go:build darwin tests)

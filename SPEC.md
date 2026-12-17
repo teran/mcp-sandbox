@@ -2301,7 +2301,7 @@ exposes:
 | `release`         | Publish real goreleaser binaries + GitHub Release on `v*` tags (**B01**) — used by the release CI job only.                                                                                                              |
 | `test`            | Unit tests (`go test -race`, **C04GO**) + **coverage ≥ 95% gate** (**C01**).                                                                                                                                             |
 | `e2e`             | **darwin e2e smoke tests** (`go test -tags e2e ./...`, **C04/T02/C09GO**) — runs on a dedicated macOS CI `e2e` job; excluded by the `darwin` build tag on Linux. There is **no separate `e2e-darwin` target** by design. |
-| `lint`            | golangci-lint (`golangci-lint run ./...`, **C03GO**), gosec (**C05GO**), govulncheck (**C06GO**), go-arch-lint (**C07GO**).                                                                                              |
+| `lint`            | golangci-lint (`golangci-lint run ./...`, **C03GO**), gosec (**C05GO**), govulncheck (**C06GO**), go-arch-lint (**C07GO**), shellcheck (conditional — the repo ships `scripts/*.sh`).                                                                                              |
 | `arch`            | Dedicated layer-boundary gate — `go-arch-lint check` (**C07GO**). Called by the CI `arch` job via `make` (R07).                                                                                                          |
 | `security-scan`   | Dedicated SAST/vuln gate — `gosec` + govulncheck (**C05GO/C06GO**). Called by the CI `security` job via `make` (R07) so it binds to the interface (N31).                                                                 |
 | `mutate`          | **gremlins** mutation testing hard gate 80/80 (`gremlins unleash --threshold-efficacy=80 --threshold-mcover=80`, **C02/C08GO**). Called by the CI `mutation` job via `make` (R07).                                         |
@@ -2311,7 +2311,8 @@ The pipeline shape (linters → build → tests → release artifacts) is
 provider-agnostic; here it is realized in GitHub Actions:
 
 - **linters** stage: `make lint` (golangci-lint, gofmt/gofumpt, gosec,
-  govulncheck, go-arch-lint).
+  govulncheck, go-arch-lint, shellcheck — a **conditional** linter that applies
+  because the repo ships shell scripts in `scripts/`).
 - **tests** stage: `make test` (race + coverage ≥ 95%), plus the **hard-gate**
   jobs: **gremlins** mutation testing via `make mutate`
   (`--threshold-efficacy=80 --threshold-mcover=80`, C02/C08GO) and the
@@ -2366,6 +2367,7 @@ job installs/pins these exact versions, never `latest`):
 | `gofumpt`                     | `v0.12.0`                     |
 | `gremlins`                    | `v0.6.0`                      |
 | `gitleaks` (action)           | `gitleaks/gitleaks-action@v2` |
+| `shellcheck`                  | runner-provided (`apt` on ubuntu → 0.9.x; `brew` on macOS → latest) |
 | `goreleaser`                  | `v2.18.3`                     |
 
 

@@ -6,7 +6,7 @@
 
 COVERAGE_THRESHOLD := 95
 
-.PHONY: build test lint mutate release security-scan arch e2e clean coverage
+.PHONY: build test lint shellcheck mutate release security-scan arch e2e clean coverage
 
 ## build — produce binaries for all architectures via goreleaser (B01/B02).
 ## Snapshot mode: verifies the release pipeline in CI without publishing.
@@ -38,13 +38,19 @@ coverage:
 e2e:
 	go test -tags e2e ./...
 
-## lint — static analysis gate (C03GO/C05GO/C06GO/C07GO).
+## lint — static analysis gate (C03GO/C05GO/C06GO/C07GO, + shellcheck).
 lint:
 	golangci-lint run ./...
 	go vet ./...
 	gosec -quiet ./...
 	scripts/govulncheck.sh
 	go-arch-lint check
+	shellcheck scripts/*.sh
+
+## shellcheck — shell-script static analysis (conditional linter: the repo
+## ships shell scripts in scripts/). Findings fixed, not suppressed (S05).
+shellcheck:
+	shellcheck scripts/*.sh
 
 ## security-scan — dedicated SAST/vuln gate (C05GO/C06GO). CI calls this so
 ## it binds to the make interface (R07/N31) instead of raw scanner commands.
