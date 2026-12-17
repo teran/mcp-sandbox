@@ -47,7 +47,8 @@ raw language-specific commands. Interface targets:
   **C04/T02/C09GO**) — runs on a dedicated macOS CI `e2e` job; excluded by the
   `darwin` build tag on Linux. There is **no separate `e2e-darwin` target** by
   design.
-- `make lint` — golangci-lint, gosec, govulncheck, go-arch-lint.
+- `make lint` — golangci-lint, gosec, govulncheck, go-arch-lint, shellcheck
+  (conditional — the repo ships `scripts/*.sh`).
 - `container-image` is **NOT declared** — this is a **Local stdio-only**
   server; no image (B03/R01). A CI job must never invoke an undeclared optional
   target (N31).
@@ -76,8 +77,9 @@ hard gate **not** part of the make interface.
 - **Mutation testing (gremlins)** — hard gate at an 80% floor. Surviving
   mutants are a defect; improve the tests, do not lower the threshold or
   exclude packages to dodge it (N03GO).
-- **gosec / govulncheck / go-arch-lint** — findings are **fixed, not
-  suppressed** (S05/N02GO). No blanket `#nosec` / default excludes.
+- **gosec / govulncheck / go-arch-lint / shellcheck** — findings are **fixed,
+  not suppressed** (S05/N02GO). No blanket `#nosec` / `# shellcheck disable=`
+  / default excludes.
 - **CI never mutates repository state (N36)** — read-only over the working
   tree; no auto-commits, no pushing tags/commits back. Release binaries are
   external publications only.
@@ -394,8 +396,8 @@ IPC**. The loader/manifest/IPC content below is the Phase-2 realization.
 
 A change is done **only when CI is green**:
 
-- `make lint` — golangci-lint, gofmt/gofumpt, gosec, govulncheck, go-arch-lint;
-  findings fixed, not suppressed.
+- `make lint` — golangci-lint, gofmt/gofumpt, gosec, govulncheck, go-arch-lint,
+  shellcheck; findings fixed, not suppressed.
 - `make test` — `go test -race` with **coverage ≥ 95%**.
 - `make e2e` — the darwin e2e smoke tests pass on a macOS `e2e` job
   (Docker-backed e2e remains out of scope).

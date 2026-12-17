@@ -38,7 +38,7 @@ there is **no `container-image` target** (no image is produced) and no HTTP
 listener.
 
 ```bash
-make lint     # golangci-lint + go vet + gosec + govulncheck + go-arch-lint
+make lint     # golangci-lint + go vet + gosec + govulncheck + go-arch-lint + shellcheck
 make test     # go test -race + coverage >= 95% gate
 make build    # binaries for all architectures via goreleaser -> dist/
 make e2e      # darwin e2e smoke tests (//go:build e2e && darwin) on a macOS CI job
@@ -50,8 +50,9 @@ make mutate   # gremlins mutation testing hard gate (80/80)
 - **Mutation testing (gremlins)** — a hard gate at an **80/80 floor**
   (efficacy and mutation coverage). Surviving mutants are a defect; improve the
   tests, do not lower the threshold or exclude packages to dodge it.
-- **gosec / govulncheck / go-arch-lint / gitleaks** — findings are **fixed, not
-  suppressed**. No blanket `#nosec` / default excludes. **gitleaks** is a
+- **gosec / govulncheck / go-arch-lint / shellcheck / gitleaks** — findings are
+  **fixed, not suppressed**. No blanket `#nosec` / `# shellcheck disable=`
+  excludes. **gitleaks** is a
   dedicated hard-gate job scanning git history for leaked secrets.
 - **e2e tests** — a **darwin e2e smoke suite** (`go test -tags e2e ./...`,
   files tagged `//go:build e2e && darwin`) runs on a dedicated macOS CI `e2e`
@@ -65,8 +66,8 @@ make mutate   # gremlins mutation testing hard gate (80/80)
 
 A change is done **only when CI is green**:
 
-- `make lint` — golangci-lint, go vet, gosec, govulncheck, go-arch-lint;
-  findings fixed, not suppressed.
+- `make lint` — golangci-lint, go vet, gosec, govulncheck, go-arch-lint,
+  shellcheck; findings fixed, not suppressed.
 - `make test` — `go test -race` with **coverage ≥ 95%**.
 - `make e2e` — the darwin e2e smoke tests pass on a macOS `e2e` job
   (Docker-backed e2e remains out of scope).
