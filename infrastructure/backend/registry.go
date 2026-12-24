@@ -25,6 +25,10 @@ type Config struct {
 	// DockerHost is the unix socket used by the docker backend
 	// (default unix:///var/run/docker.sock).
 	DockerHost string
+	// DockerConfig is the operator's Docker client config directory used for
+	// registry auth ($DOCKER_CONFIG). Empty means the docker backend defaults
+	// to ~/.docker.
+	DockerConfig string
 	// AllowDirs are the only host directories reachable by the sandbox
 	// (S04), already canonicalized with EvalSymlinks by config.Validate.
 	AllowDirs []string

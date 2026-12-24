@@ -59,5 +59,8 @@ func newFromConfig(cfg backend.Config) (role.Backend, error) {
 		return nil, err
 	}
 
-	return New(cli, WithAllowSymlinks(cfg.AllowSymlinks)), nil
+	return New(cli,
+		WithAllowSymlinks(cfg.AllowSymlinks),
+		WithDockerConfigDir(cfg.DockerConfig),
+	), nil
 }

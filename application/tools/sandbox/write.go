@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -28,10 +27,11 @@ import (
 const redactedMarker = "***REDACTED***"
 
 // logDeprecation emits a one-line deprecation notice when a legacy
-// driver+options profile is used. Logging is enabled only when LOG_LEVEL is set
-// (L02, mirroring the server's logging enablement); when unset it is a no-op.
-func logDeprecation(p *domainprofile.Profile) {
-	if strings.TrimSpace(p.APIVersion) != "" || strings.TrimSpace(os.Getenv("LOG_LEVEL")) == "" {
+// driver+options profile is used. Whether logging is enabled is injected on the
+// builder from the composition root (A05/N66); when disabled it is a no-op. It
+// never reads the environment directly.
+func (b builder) logDeprecation(p *domainprofile.Profile) {
+	if strings.TrimSpace(p.APIVersion) != "" || !b.loggingEnabled {
 		return
 	}
 	logrus.WithField("component", "sandbox-tools").Warnf(
@@ -161,7 +161,7 @@ func buildSpec(b builder, in createInput) (spec.SandboxSpec, error) {
 	if err := driver.Reconcile(p.APIVersion, bld); err != nil {
 		return spec.SandboxSpec{}, fmt.Errorf("sandbox_create: %w", err)
 	}
-	logDeprecation(p)
+	b.logDeprecation(p)
 
 	return bld.Build(driver.Context{
 		Name:        p.Name,

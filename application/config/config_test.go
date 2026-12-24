@@ -32,6 +32,7 @@ func restoreEnv(key, value string, had bool) {
 
 func TestLoad_DefaultsAndOverrides(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///tmp/test.sock")
+	t.Setenv("DOCKER_CONFIG", "/etc/docker")
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("SANDBOX_IDLE_TIMEOUT", "1h")
@@ -43,6 +44,9 @@ func TestLoad_DefaultsAndOverrides(t *testing.T) {
 	}
 	if c.DockerHost != "unix:///tmp/test.sock" {
 		t.Fatalf("DockerHost = %q", c.DockerHost)
+	}
+	if c.DockerConfig != "/etc/docker" {
+		t.Fatalf("DockerConfig = %q, want /etc/docker", c.DockerConfig)
 	}
 	if c.LogLevel != "debug" || c.LogFormat != "json" {
 		t.Fatalf("log settings wrong: %+v", c)
@@ -58,7 +62,7 @@ func TestLoad_DefaultsAndOverrides(t *testing.T) {
 func TestLoad_Defaults(t *testing.T) {
 	// Truly unset these vars (not empty — envconfig rejects "" for time.Duration)
 	// so envconfig defaults are exercised. restoreEnv re-applies the prior state.
-	unsetEnv(t, "DOCKER_HOST", "LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR")
+	unsetEnv(t, "DOCKER_HOST", "DOCKER_CONFIG", "LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR")
 
 	c, err := Load()
 	if err != nil {
@@ -66,6 +70,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if c.DockerHost != DefaultDockerHost {
 		t.Fatalf("DockerHost default = %q", c.DockerHost)
+	}
+	if c.DockerConfig != "" {
+		t.Fatalf("DockerConfig default = %q, want empty", c.DockerConfig)
 	}
 	if c.LogLevel != "" {
 		t.Fatalf("LogLevel default = %q", c.LogLevel)

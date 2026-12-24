@@ -43,7 +43,7 @@ func baseSpec() spec.SandboxSpec {
 // §6.11 G): EnforceHardening at the Service level owns mount-source containment,
 // so the backend constructor takes no allow-dirs argument. TOCTOU integrity
 // (EvalSymlinks + open-then-verify) is retained inside verifyHostPath.
-func newBackend(api dockerAPI) *Backend { return New(api) }
+func newBackend(api dockerAPI, opts ...Option) *Backend { return New(api, opts...) }
 
 func TestNamePriorityCapabilities(t *testing.T) {
 	b := newBackend(newFakeClient())

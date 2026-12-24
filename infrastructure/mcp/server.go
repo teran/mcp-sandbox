@@ -42,9 +42,9 @@ func NewServer(impl *mcp.Implementation, logger *logging.Logger, tools []*def.To
 // The injection is passed through the application-layer interface so the
 // deep-scan linter sees only the interface dependency (SPEC §3/§5), not the
 // concrete infrastructure type.
-func BuildTools(svc *Service) []*def.ToolDef {
+func BuildTools(svc *Service, opts ...sandboxtool.Option) []*def.ToolDef {
 	var s sandboxtool.Service = svc
-	tools := sandboxtool.All(s)
+	tools := sandboxtool.All(s, opts...)
 	if svc.profiles != nil {
 		tools = append(tools, profiletool.All(svc.profiles)...)
 	}
