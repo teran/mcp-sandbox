@@ -1,12 +1,12 @@
 # SPEC — mcp-sandbox
 
-> Status: **implemented / v1** — conformance-reviewed against the mcp-server-spec skill (S01–S14 audit present).
+> Status: **implemented / v1** — conformance-reviewed against the appspec skill (S01–S14 audit present).
 >
 > This document is **strictly English** (D02). It is the application-level
 > architecture and conformance reference for the **mcp-sandbox** MCP server.
 > Every section carries the criteria codes it satisfies so a reviewer can trace
 > a `MUST` back to a section. Codes resolve against the `reference/criteria/`
-> files of the external **`mcp-server-spec` skill** (not a repo directory); the
+> files of the external **`appspec` skill** (not a repo directory); the
 > pinned versions (Go, go-sdk, logrus) come from that skill's
 > `reference/versions.md`. None of these `reference/` paths exist in this repo —
 > they belong to the external skill.
@@ -47,7 +47,7 @@ The rationale for Docker-first: _"Docker is everywhere"_ — it is the most
 widely available container runtime and the fastest path to a safe MVP.
 
 **Language:** Go (**C02GO**), pinned to the latest stable **Go 1.27.5**
-(**C01GO**; pinned version from the external `mcp-server-spec` skill).
+(**C01GO**; pinned version from the external `appspec` skill).
 Official MCP SDK: **go-sdk v1.9.1** (**M01**).
 
 ---
@@ -2360,15 +2360,15 @@ job installs/pins these exact versions, never `latest`):
 | `actions/checkout`            | `@v4`                         |
 | `actions/setup-go`            | `@v5`                         |
 | Go (`GO_VERSION`)             | `1.27.5`                      |
-| `golangci-lint`               | `v2.15.0`                     |
+| `golangci-lint`               | `v2.16.0`                     |
 | `gosec`                       | `v2.30.0`                     |
-| `govulncheck`                 | `v1.9.0`                      |
-| `go-arch-lint`                | `v1.19.0`                     |
+| `govulncheck`                 | `v1.11.0`                     |
+| `go-arch-lint`                | `v1.19.3`                     |
 | `gofumpt`                     | `v0.12.0`                     |
-| `gremlins`                    | `v0.6.0`                      |
+| `gremlins`                    | `v0.9.2`                      |
 | `gitleaks` (action)           | `gitleaks/gitleaks-action@v2` |
 | `shellcheck`                  | runner-provided (`apt` on ubuntu → 0.9.x; `brew` on macOS → latest) |
-| `goreleaser`                  | `v2.18.3`                     |
+| `goreleaser`                  | `v2.20.6`                     |
 
 
 **CI never mutates repository state (N36):** CI is **read-only** over the
@@ -2379,7 +2379,7 @@ publications.
 
 **Go / dependency currency (C05/N33):** pinned to latest stable — **Go 1.27.5**,
 **go-sdk v1.9.1**, **logrus v1.10.2** (pinned versions come from the external
-`mcp-server-spec` skill's `reference/versions.md` — not a repo file).
+`appspec` skill's `reference/versions.md` — not a repo file).
 **resty.dev/v3** is **not** a current dependency: the server performs no
 outbound HTTP (L02GO applies only when genuine remote HTTP is introduced), and
 resty would be added only for a future backend that requires it.

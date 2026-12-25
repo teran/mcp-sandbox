@@ -2,7 +2,7 @@
 
 > Source: [`SPEC.md`](SPEC.md) (greenfield, Docker-first, security-first).
 > Work is **TDD** (T01): `@qa` writes tests first, `@developer` writes the
-> implementation. Each task carries its mcp-server-spec criteria.
+> implementation. Each task carries its appspec criteria.
 
 ## Completed (implemented, tested, documented)
 
