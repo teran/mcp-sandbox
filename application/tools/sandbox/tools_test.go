@@ -1397,8 +1397,8 @@ func TestBuildSpec_DeprecationLogging(t *testing.T) {
 		{name: "disabled", enabled: false, wantLog: false},
 		{name: "enabled", enabled: true, wantLog: true},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			std := logrus.StandardLogger()
 			oldOut, oldLevel := std.Out, std.Level
@@ -1407,12 +1407,12 @@ func TestBuildSpec_DeprecationLogging(t *testing.T) {
 			defer func() { std.SetOutput(oldOut); std.SetLevel(oldLevel) }()
 
 			b := serviceWithProfile(p)
-			WithLoggingEnabled(tc.enabled)(&b)
+			WithLoggingEnabled(c.enabled)(&b)
 			if _, err := buildSpec(b, createInput{Profile: "env", Cwd: "/c", SessionID: "s"}); err != nil {
 				t.Fatalf("buildSpec: %v", err)
 			}
-			if got := strings.Contains(buf.String(), "legacy driver+options"); got != tc.wantLog {
-				t.Fatalf("deprecation logged = %v, want %v (buf=%q)", got, tc.wantLog, buf.String())
+			if got := strings.Contains(buf.String(), "legacy driver+options"); got != c.wantLog {
+				t.Fatalf("deprecation logged = %v, want %v (buf=%q)", got, c.wantLog, buf.String())
 			}
 		})
 	}
