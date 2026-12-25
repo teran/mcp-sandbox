@@ -13,8 +13,9 @@ import (
 )
 
 // writeDockerConfig creates a temp Docker client config directory containing a
-// config.json with the given auths (registry -> "user:pass"), sets $DOCKER_CONFIG
-// to it, and returns the directory path.
+// config.json with the given auths (registry -> "user:pass") and returns its
+// path for injection via WithDockerConfigDir (the backend no longer reads
+// $DOCKER_CONFIG from the environment, A05/N66).
 func writeDockerConfig(t *testing.T, auths map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,7 +32,6 @@ func writeDockerConfig(t *testing.T, auths map[string]string) string {
 	if err := os.WriteFile(filepath.Join(dir, dockerconfig.ConfigFileName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(dockerconfig.EnvOverrideConfigDir, dir)
 
 	return dir
 }
@@ -41,9 +41,9 @@ func writeDockerConfig(t *testing.T, auths map[string]string) string {
 // encoded RegistryAuth and the daemon can authenticate against a private
 // registry (§7.11).
 func TestPullImage_RegistryAuthFromConfig(t *testing.T) {
-	writeDockerConfig(t, map[string]string{"ghcr.io": "user:pass"})
+	dir := writeDockerConfig(t, map[string]string{"ghcr.io": "user:pass"})
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 
 	if err := b.pullImage(context.Background(), "ghcr.io/org/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
@@ -68,9 +68,9 @@ func TestPullImage_RegistryAuthFromConfig(t *testing.T) {
 // image (docker.io) looks up the Docker Hub auth entry, which the Docker client
 // config stores under the historical index address, via GetAuthConfig.
 func TestPullImage_RegistryAuth_DockerHubNormalized(t *testing.T) {
-	writeDockerConfig(t, map[string]string{"https://index.docker.io/v1/": "hub:token"})
+	dir := writeDockerConfig(t, map[string]string{"https://index.docker.io/v1/": "hub:token"})
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 
 	if err := b.pullImage(context.Background(), "alpine:3.20"); err != nil {
 		t.Fatalf("pullImage: %v", err)
@@ -96,9 +96,9 @@ func TestPullImage_RegistryAuth_DockerHubNormalized(t *testing.T) {
 // pull still proceeds (public image behaviour is unchanged).
 func TestPullImage_RegistryWithoutCredentials_EmptyAuth(t *testing.T) {
 	// Config exists but only has credentials for a different registry.
-	writeDockerConfig(t, map[string]string{"docker.io": "u:p"})
+	dir := writeDockerConfig(t, map[string]string{"docker.io": "u:p"})
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 
 	if err := b.pullImage(context.Background(), "ghcr.io/org/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
@@ -116,9 +116,8 @@ func TestPullImage_RegistryWithoutCredentials_EmptyAuth(t *testing.T) {
 // file does not fail the pull: RegistryAuth stays empty and the pull proceeds.
 func TestPullImage_NoConfigFile_EmptyAuth(t *testing.T) {
 	dir := t.TempDir() // no config.json inside
-	t.Setenv(dockerconfig.EnvOverrideConfigDir, dir)
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 
 	if err := b.pullImage(context.Background(), "ghcr.io/org/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
@@ -132,13 +131,14 @@ func TestPullImage_NoConfigFile_EmptyAuth(t *testing.T) {
 	}
 }
 
-// TestPullImage_DockerConfigEnvHonoured verifies $DOCKER_CONFIG is honoured: the
-// credentials are read from the directory the env var points at, and a registry
-// absent from that directory is not authenticated.
-func TestPullImage_DockerConfigEnvHonoured(t *testing.T) {
-	writeDockerConfig(t, map[string]string{"registry.example.com": "svc:secret"})
+// TestPullImage_DockerConfigDirHonoured verifies the injected config dir is
+// honoured: the credentials are read from the directory passed via
+// WithDockerConfigDir, and a registry absent from that directory is not
+// authenticated.
+func TestPullImage_DockerConfigDirHonoured(t *testing.T) {
+	dir := writeDockerConfig(t, map[string]string{"registry.example.com": "svc:secret"})
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 
 	if err := b.pullImage(context.Background(), "registry.example.com/team/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
@@ -150,9 +150,9 @@ func TestPullImage_DockerConfigEnvHonoured(t *testing.T) {
 	if len(opts) != 2 {
 		t.Fatalf("pulls = %d, want 2", len(opts))
 	}
-	// The registry listed in the $DOCKER_CONFIG dir must be authenticated.
+	// The registry listed in the injected config dir must be authenticated.
 	if opts[0].RegistryAuth == "" {
-		t.Fatal("registry listed in $DOCKER_CONFIG must be authenticated")
+		t.Fatal("registry listed in the injected config dir must be authenticated")
 	}
 	auth, err := registry.DecodeAuthConfig(opts[0].RegistryAuth)
 	if err != nil {
@@ -163,7 +163,7 @@ func TestPullImage_DockerConfigEnvHonoured(t *testing.T) {
 	}
 	// A registry absent from that config must stay unauthenticated.
 	if opts[1].RegistryAuth != "" {
-		t.Fatalf("RegistryAuth = %q, want empty for registry absent from $DOCKER_CONFIG", opts[1].RegistryAuth)
+		t.Fatalf("RegistryAuth = %q, want empty for registry absent from the injected config dir", opts[1].RegistryAuth)
 	}
 }
 
@@ -173,7 +173,8 @@ func TestPullImage_DockerConfigEnvHonoured(t *testing.T) {
 // registryHost parse-failure branch.
 func TestRegistryAuth_InvalidRef_EmptyAuth(t *testing.T) {
 	// A reference with illegal characters cannot be normalized → no domain.
-	if got := registryAuth("!!!not-a-valid-ref!!!"); got != "" {
+	b := newBackend(newFakeClient())
+	if got := b.registryAuth("!!!not-a-valid-ref!!!"); got != "" {
 		t.Fatalf("registryAuth(invalid ref) = %q, want empty", got)
 	}
 }
@@ -188,10 +189,9 @@ func TestRegistryAuth_ConfigLoadError_EmptyAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, dockerconfig.ConfigFileName), []byte("{ this is not valid json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(dockerconfig.EnvOverrideConfigDir, dir)
 
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 	if err := b.pullImage(context.Background(), "ghcr.io/org/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
 	}
@@ -220,10 +220,9 @@ func TestRegistryAuth_ConfigEntryWithEmptyAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, dockerconfig.ConfigFileName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(dockerconfig.EnvOverrideConfigDir, dir)
 
 	api := newFakeClient()
-	b := newBackend(api)
+	b := newBackend(api, WithDockerConfigDir(dir))
 	if err := b.pullImage(context.Background(), "ghcr.io/org/app:v1"); err != nil {
 		t.Fatalf("pullImage: %v", err)
 	}
@@ -237,19 +236,28 @@ func TestRegistryAuth_ConfigEntryWithEmptyAuth(t *testing.T) {
 }
 
 // TestDockerConfigDir_DefaultHomeDir verifies the default branch of
-// dockerConfigDir: when $DOCKER_CONFIG is unset it falls back to the user's
+// dockerConfigDir: when no config dir is injected it falls back to the user's
 // home directory + ".docker". It exercises the UserHomeDir/Join path.
 func TestDockerConfigDir_DefaultHomeDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	// Ensure the default branch is reached regardless of the ambient env:
-	// dockerConfigDir treats an empty DOCKER_CONFIG as unset, and t.Setenv
-	// restores the original value on cleanup.
-	t.Setenv(dockerconfig.EnvOverrideConfigDir, "")
-	got := dockerConfigDir()
+	// No injected dir → default branch (empty config dir) → home/.docker.
+	b := newBackend(newFakeClient())
+	got := b.dockerConfigDir()
 	want := filepath.Join(home, ".docker")
 	if got != want {
 		t.Fatalf("dockerConfigDir() = %q, want %q", got, want)
+	}
+}
+
+// TestDockerConfigDir_Injected verifies the injected-config-dir branch: the
+// backend honours the operator-injected Docker client config dir (A05/N66)
+// instead of the home default.
+func TestDockerConfigDir_Injected(t *testing.T) {
+	dir := t.TempDir()
+	b := newBackend(newFakeClient(), WithDockerConfigDir(dir))
+	if got := b.dockerConfigDir(); got != dir {
+		t.Fatalf("dockerConfigDir() = %q, want injected %q", got, dir)
 	}
 }
 

@@ -122,6 +122,10 @@ type Backend struct {
 // config holds the resolved server settings the backend needs.
 type config struct {
 	allowSymlinks bool
+	// dockerConfigDir is the operator's Docker client config directory used for
+	// registry auth. It is injected from config ($DOCKER_CONFIG) at the
+	// composition root (A05/N66); empty means the backend defaults to ~/.docker.
+	dockerConfigDir string
 	// logEntry is the base logrus entry for trace diagnostics. It is derived
 	// from the context at each call site to attach session_id/request_id, and
 	// never carries secrets or argv (S02/L05).
@@ -143,6 +147,14 @@ func WithAllowSymlinks(v bool) Option {
 // context.
 func WithLogger(e *logrus.Entry) Option {
 	return func(c *config) { c.logEntry = e }
+}
+
+// WithDockerConfigDir sets the operator's Docker client config directory used
+// for registry auth ($DOCKER_CONFIG, the same source `docker pull` uses). It
+// defaults to ~/.docker when empty. It is injected from the composition root
+// (A05/N66); the backend never reads the environment for it.
+func WithDockerConfigDir(dir string) Option {
+	return func(c *config) { c.dockerConfigDir = dir }
 }
 
 // New returns a docker backend for the given server settings. The ALLOW_DIRS
@@ -805,7 +817,7 @@ func isNoSuchContainer(err error) bool {
 // The error is surfaced clearly to the model (X03).
 func (b *Backend) pullImage(ctx context.Context, ref string) error {
 	opts := image.PullOptions{}
-	if auth := registryAuth(ref); auth != "" {
+	if auth := b.registryAuth(ref); auth != "" {
 		opts.RegistryAuth = auth
 	}
 	// Log the reference and whether registry auth was supplied — never the
@@ -826,6 +838,21 @@ func (b *Backend) pullImage(ctx context.Context, ref string) error {
 	return nil
 }
 
+// dockerConfigDir returns the resolved Docker client config directory: the
+// value injected via WithDockerConfigDir when set, else the default ~/.docker.
+// It never reads the environment (A05/N66).
+func (b *Backend) dockerConfigDir() string {
+	if b.cfg.dockerConfigDir != "" {
+		return b.cfg.dockerConfigDir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	return filepath.Join(home, ".docker")
+}
+
 // registryAuth returns the base64url-encoded X-Registry-Auth value for the
 // image's registry, read from the operator's Docker client config
 // (~/.docker/config.json or $DOCKER_CONFIG — the same source `docker pull`
@@ -833,7 +860,7 @@ func (b *Backend) pullImage(ctx context.Context, ref string) error {
 // fails the pull: a missing/unreadable client config or a registry with no
 // entry degrades gracefully to an unauthenticated pull. The operator's token
 // and config contents are never logged (S02/L05).
-func registryAuth(ref string) string {
+func (b *Backend) registryAuth(ref string) string {
 	domain, err := registryHost(ref)
 	if err != nil || domain == "" {
 		log.Debugf("docker: could not derive registry from %q; pulling unauthenticated", ref)
@@ -841,7 +868,7 @@ func registryAuth(ref string) string {
 		return ""
 	}
 
-	cf, err := dockerconfig.Load(dockerConfigDir())
+	cf, err := dockerconfig.Load(b.dockerConfigDir())
 	if err != nil {
 		log.Warnf("docker: failed to load client config for registry %q: %v; pulling unauthenticated", domain, err)
 
@@ -886,20 +913,6 @@ func registryHost(ref string) (string, error) {
 	}
 
 	return reference.Domain(named), nil
-}
-
-// dockerConfigDir returns the Docker client config directory, honouring
-// $DOCKER_CONFIG and defaulting to ~/.docker.
-func dockerConfigDir() string {
-	if d := os.Getenv(dockerconfig.EnvOverrideConfigDir); d != "" {
-		return d
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-
-	return filepath.Join(home, ".docker")
 }
 
 // toEnvSlice converts the spec env map to a KEY=VALUE slice.

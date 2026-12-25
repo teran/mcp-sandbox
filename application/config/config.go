@@ -23,9 +23,13 @@ const DefaultSandboxProfilesDir = "~/.config/sandbox/profiles"
 // Config is the server configuration, read from environment variables. It is
 // loaded at startup as local wiring only (A02/N35) — no outbound calls.
 type Config struct {
-	AllowDirs          []string      `envconfig:"ALLOW_DIRS"`
-	AllowSymlinks      bool          `envconfig:"ALLOW_SYMLINKS"`
-	DockerHost         string        `envconfig:"DOCKER_HOST" default:"unix:///var/run/docker.sock"`
+	AllowDirs     []string `envconfig:"ALLOW_DIRS"`
+	AllowSymlinks bool     `envconfig:"ALLOW_SYMLINKS"`
+	DockerHost    string   `envconfig:"DOCKER_HOST" default:"unix:///var/run/docker.sock"`
+	// DockerConfig is the operator's Docker client config directory used for
+	// registry auth ($DOCKER_CONFIG, the same source `docker pull` uses). Empty
+	// means the docker backend defaults to ~/.docker.
+	DockerConfig       string        `envconfig:"DOCKER_CONFIG"`
 	LogLevel           string        `envconfig:"LOG_LEVEL"`
 	LogFilename        string        `envconfig:"LOG_FILENAME"`
 	LogFormat          string        `envconfig:"LOG_FORMAT" default:"text"`

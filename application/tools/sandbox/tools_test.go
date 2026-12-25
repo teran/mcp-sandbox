@@ -1312,21 +1312,19 @@ func TestBuildSpec_NonDeclaringBuilderEnvelopeError(t *testing.T) {
 // --- logDeprecation ---
 
 func TestLogDeprecation_Disabled(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "")
 	var buf bytes.Buffer
 	std := logrus.StandardLogger()
 	oldOut := std.Out
 	std.SetOutput(&buf)
 	defer func() { std.SetOutput(oldOut) }()
 
-	logDeprecation(defaultProfile())
+	builder{loggingEnabled: false}.logDeprecation(defaultProfile())
 	if buf.Len() != 0 {
-		t.Fatalf("expected no deprecation log when LOG_LEVEL unset, got %q", buf.String())
+		t.Fatalf("expected no deprecation log when logging disabled, got %q", buf.String())
 	}
 }
 
 func TestLogDeprecation_Enabled(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "debug")
 	var buf bytes.Buffer
 	std := logrus.StandardLogger()
 	oldOut, oldLevel := std.Out, std.Level
@@ -1334,7 +1332,7 @@ func TestLogDeprecation_Enabled(t *testing.T) {
 	std.SetLevel(logrus.DebugLevel)
 	defer func() { std.SetOutput(oldOut); std.SetLevel(oldLevel) }()
 
-	logDeprecation(defaultProfile())
+	builder{loggingEnabled: true}.logDeprecation(defaultProfile())
 	if !strings.Contains(buf.String(), "legacy driver+options") {
 		t.Fatalf("log = %q, want legacy deprecation notice", buf.String())
 	}
@@ -1344,7 +1342,6 @@ func TestLogDeprecation_Enabled(t *testing.T) {
 }
 
 func TestLogDeprecation_EnvelopeNoLog(t *testing.T) {
-	t.Setenv("LOG_LEVEL", "debug")
 	var buf bytes.Buffer
 	std := logrus.StandardLogger()
 	oldOut := std.Out
@@ -1353,8 +1350,70 @@ func TestLogDeprecation_EnvelopeNoLog(t *testing.T) {
 
 	p := defaultProfile()
 	p.APIVersion = "docker.profiles.sandbox.teran.dev/v1"
-	logDeprecation(p)
+	builder{loggingEnabled: true}.logDeprecation(p)
 	if buf.Len() != 0 {
 		t.Fatalf("envelope profile must not log a deprecation notice, got %q", buf.String())
+	}
+}
+
+// TestWithLoggingEnabled pins the option's effect on the builder so a mutated
+// assignment is caught (mutation coverage for the option closure).
+func TestWithLoggingEnabled(t *testing.T) {
+	b := builder{}
+	WithLoggingEnabled(true)(&b)
+	if !b.loggingEnabled {
+		t.Fatal("WithLoggingEnabled(true) did not enable logging")
+	}
+	WithLoggingEnabled(false)(&b)
+	if b.loggingEnabled {
+		t.Fatal("WithLoggingEnabled(false) did not disable logging")
+	}
+}
+
+// TestAll_AppliesOptions pins that All applies injected options (exercises the
+// opts loop) and still returns a valid toolset.
+func TestAll_AppliesOptions(t *testing.T) {
+	tools := All(newFake(), WithLoggingEnabled(true))
+	if len(tools) == 0 {
+		t.Fatal("All returned no tools")
+	}
+	for _, d := range tools {
+		if d.Name == "" {
+			t.Fatal("tool with empty name")
+		}
+	}
+}
+
+// TestBuildSpec_DeprecationLogging pins that the deprecation enablement is
+// driven by the injected logging flag on the builder (A05/N66) through the real
+// buildSpec call path, not just the helper in isolation.
+func TestBuildSpec_DeprecationLogging(t *testing.T) {
+	p := defaultProfile() // legacy driver+options, empty apiVersion
+	cases := []struct {
+		name    string
+		enabled bool
+		wantLog bool
+	}{
+		{name: "disabled", enabled: false, wantLog: false},
+		{name: "enabled", enabled: true, wantLog: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			std := logrus.StandardLogger()
+			oldOut, oldLevel := std.Out, std.Level
+			std.SetOutput(&buf)
+			std.SetLevel(logrus.DebugLevel)
+			defer func() { std.SetOutput(oldOut); std.SetLevel(oldLevel) }()
+
+			b := serviceWithProfile(p)
+			WithLoggingEnabled(c.enabled)(&b)
+			if _, err := buildSpec(b, createInput{Profile: "env", Cwd: "/c", SessionID: "s"}); err != nil {
+				t.Fatalf("buildSpec: %v", err)
+			}
+			if got := strings.Contains(buf.String(), "legacy driver+options"); got != c.wantLog {
+				t.Fatalf("deprecation logged = %v, want %v (buf=%q)", got, c.wantLog, buf.String())
+			}
+		})
 	}
 }
