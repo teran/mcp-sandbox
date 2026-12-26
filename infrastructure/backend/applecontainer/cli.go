@@ -59,6 +59,28 @@ func (c *cliAPI) run(ctx context.Context, argv []string) (*Result, error) {
 	return proc.Wait(ctx)
 }
 
+// runOk drives one `container <sub> ...` invocation and returns its Result only
+// when the CLI exits 0. The runner's Wait surfaces a non-zero exit as a
+// `Result{ExitCode: <n>, Stderr: <real error>}` with err == nil (the CLI child
+// failed, e.g. `container create` returning rc=1 on a missing path), so a
+// non-zero ExitCode is treated as an error carrying the CLI's trimmed stderr —
+// never silently swallowed and mistaken for success. operation names the
+// operation for the error message. It is used by the CLI operations that MUST
+// succeed (Create/Destroy); Exec deliberately does NOT use it, because
+// `container exec` propagates the inner command's exit code and that must be
+// surfaced as an exec.Result, not an error (parity with the docker backend).
+func (c *cliAPI) runOk(ctx context.Context, argv []string, operation string) (*Result, error) {
+	res, err := c.run(ctx, argv)
+	if err != nil {
+		return nil, fmt.Errorf("applecontainer: %s: %w", operation, err)
+	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("applecontainer: %s: %s", operation, strings.TrimSpace(string(res.Stderr)))
+	}
+
+	return res, nil
+}
+
 // writeEnvFile writes the given env map and secret refs as a 0600 KEY=VALUE
 // file directly under c.envDir (tmpfs) and returns its path. It returns "",
 // nil when there is nothing to write so no --env-file is emitted. Secret
@@ -250,17 +272,17 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 	// running after `start` and is addressable by `container exec`.
 	argv = append(argv, keepAliveArgv...)
 
-	res, err := c.run(ctx, argv)
+	res, err := c.runOk(ctx, argv, "create")
 	if err != nil {
-		return "", fmt.Errorf("applecontainer: create: %w", err)
+		return "", err
 	}
 
 	id := strings.TrimSpace(string(res.Stdout))
 
 	// `container create` leaves the container stopped; boot it (detached) so the
 	// returned id is a running container that Exec/Destroy can address.
-	if _, err := c.run(ctx, []string{resolveContainerBin(), "start", id}); err != nil {
-		return "", fmt.Errorf("applecontainer: create: start: %w", err)
+	if _, err := c.runOk(ctx, []string{resolveContainerBin(), "start", id}, "create: start"); err != nil {
+		return "", err
 	}
 
 	return id, nil
@@ -271,8 +293,8 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 	target := stripSlug(id)
 	for _, sub := range []string{"stop", "rm"} {
-		if _, err := c.run(ctx, []string{resolveContainerBin(), sub, target}); err != nil {
-			return fmt.Errorf("applecontainer: destroy %s: %w", sub, err)
+		if _, err := c.runOk(ctx, []string{resolveContainerBin(), sub, target}, "destroy "+sub); err != nil {
+			return err
 		}
 	}
 

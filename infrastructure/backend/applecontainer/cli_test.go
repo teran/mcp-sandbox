@@ -47,6 +47,10 @@ type fakeCLIRunner struct {
 	result *Result
 	err    error
 
+	// results, when non-empty, is consumed per Start (falling back to the last
+	// element once exhausted) so a test can drive stop/rm with distinct results.
+	results []*Result
+
 	// failOnStart, when > 0, makes the n-th Start return err (default 0 = never).
 	// It lets a test fail the `container start` invocation (the 2nd Start of a
 	// Create) after the create succeeded.
@@ -67,7 +71,16 @@ func (f *fakeCLIRunner) Start(_ context.Context, ps ProcessSpec) (Process, error
 	}
 	f.starts = append(f.starts, ps)
 
-	return &fakeCLIProcess{result: f.result}, nil
+	res := f.result
+	if len(f.results) > 0 {
+		idx := len(f.starts) - 1
+		if idx >= len(f.results) {
+			idx = len(f.results) - 1
+		}
+		res = f.results[idx]
+	}
+
+	return &fakeCLIProcess{result: res}, nil
 }
 
 func (f *fakeCLIRunner) recordedArgvs() [][]string {
@@ -361,6 +374,57 @@ func TestCLI_Create_StartError(t *testing.T) {
 	}
 }
 
+// TestCLI_Create_NonZeroExit_ReturnsError pins the real bug: when the
+// `container create` CLI exits non-zero (e.g. rc=1 with stderr
+// "path '...' does not exist"), the runner's Wait returns
+// Result{ExitCode: 1, Stderr: <real error>} with err == nil, so Create must
+// treat the non-zero exit as an error and surface the CLI's stderr — NOT return
+// an empty id that the session manager would silently fall back to a derived
+// 64-hex id (SPEC §7.8). A mutation that ignores res.ExitCode (the original bug)
+// fails here.
+func TestCLI_Create_NonZeroExit_ReturnsError(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.result = &Result{ExitCode: 1, Stderr: []byte("path '/data' does not exist\n")}
+	c := newCLIUnderTest(t, r)
+
+	id, err := c.Create(context.Background(), baseApplecontainerSpec())
+	if err == nil {
+		t.Fatal("Create should fail on a non-zero CLI exit")
+	}
+	if id != "" {
+		t.Fatalf("Create returned id %q on failure, want empty (not a fallback id)", id)
+	}
+	if !strings.Contains(err.Error(), "path '/data' does not exist") {
+		t.Fatalf("Create error = %q, want it to carry the CLI stderr", err.Error())
+	}
+	if !strings.Contains(err.Error(), "create") {
+		t.Fatalf("Create error = %q, want the 'create' operation named", err.Error())
+	}
+}
+
+// TestCLI_Create_NonZeroStartExit_ReturnsError pins that a non-zero `container
+// start` exit (the create succeeded but boot failed) is surfaced from Create
+// with the CLI's stderr, instead of being treated as success.
+func TestCLI_Create_NonZeroStartExit_ReturnsError(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.results = []*Result{
+		{ExitCode: 0, Stdout: []byte("cont-xyz\n")},                // create succeeds
+		{ExitCode: 1, Stderr: []byte("start failed: not found\n")}, // start fails
+	}
+	c := newCLIUnderTest(t, r)
+
+	id, err := c.Create(context.Background(), baseApplecontainerSpec())
+	if err == nil {
+		t.Fatal("Create should fail on a non-zero `start` exit")
+	}
+	if id != "" {
+		t.Fatalf("Create returned id %q on start failure, want empty", id)
+	}
+	if !strings.Contains(err.Error(), "start failed: not found") {
+		t.Fatalf("Create error = %q, want it to carry the start CLI stderr", err.Error())
+	}
+}
+
 // TestCLI_Create_NoInlineEnvPinsS02 pins that Create NEVER emits an inline
 // `--env` flag; secrets/env are passed via a 0600 `--env-file` on tmpfs. A
 // mutation that switches to inline --env (or inlines the value) fails here.
@@ -549,6 +613,46 @@ func TestCLI_Destroy_StopsThenRemoves(t *testing.T) {
 		if argv[0] != resolveContainerBin() {
 			t.Fatalf("destroy argv[0] = %q, want %q", argv[0], resolveContainerBin())
 		}
+	}
+}
+
+// TestCLI_Destroy_NonZeroExit_ReturnsError pins that a non-zero `container stop`
+// / `container rm` exit is surfaced from Destroy (BOTH the stop and rm paths),
+// carrying the CLI's stderr, instead of being treated as success. The stop-fails
+// and rm-fails cases are driven by per-invocation Wait results.
+func TestCLI_Destroy_NonZeroExit_ReturnsError(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		results []*Result // per-invocation Wait results (stop, rm)
+		wantErr string
+	}{
+		{
+			name:    "stop",
+			results: []*Result{{ExitCode: 1, Stderr: []byte("stop failed: not running\n")}},
+			wantErr: "stop failed: not running",
+		},
+		{
+			name:    "rm",
+			results: []*Result{{ExitCode: 0}, {ExitCode: 1, Stderr: []byte("rm failed: not found\n")}},
+			wantErr: "rm failed: not found",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			r := newFakeCLIRunner()
+			r.results = testCase.results
+			c := newCLIUnderTest(t, r)
+
+			err := c.Destroy(context.Background(), "applecontainer:raw789")
+			if err == nil {
+				t.Fatalf("Destroy (%s) should fail on a non-zero CLI exit", testCase.name)
+			}
+			if !strings.Contains(err.Error(), testCase.wantErr) {
+				t.Fatalf(
+					"Destroy (%s) error = %q, want it to carry the CLI stderr %q",
+					testCase.name, err.Error(), testCase.wantErr,
+				)
+			}
+		})
 	}
 }
 
