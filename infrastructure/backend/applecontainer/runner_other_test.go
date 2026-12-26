@@ -15,6 +15,13 @@ import (
 	"github.com/teran/mcp-sandbox/domain/sandbox/role"
 )
 
+// containerBinaryPath is the default /usr/local/bin/container binary path the
+// applecontainer backend drives (SPEC §7.12), matching containerBinDefault /
+// containerBinaryPaths[0]. It is used as an arbitrary argv[0] by the
+// non-darwin runner test; cli_test asserts the real resolved path via
+// resolveContainerBin().
+const containerBinaryPath = "/usr/local/bin/container"
+
 func TestNewRunner_Other(t *testing.T) {
 	r := newRunner()
 	if r == nil {

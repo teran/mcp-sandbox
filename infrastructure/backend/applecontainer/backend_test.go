@@ -15,6 +15,7 @@ package applecontainer
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/teran/mcp-sandbox/domain/sandbox/exec"
@@ -22,13 +23,6 @@ import (
 	"github.com/teran/mcp-sandbox/domain/sandbox/spec"
 	"github.com/teran/mcp-sandbox/infrastructure/backend"
 )
-
-// containerBinaryPath is the default /usr/local/bin/container binary path the
-// applecontainer backend drives (SPEC §7.12), matching containerBinDefault /
-// containerBinaryPaths[0]. It is used as an arbitrary argv[0] by the
-// non-darwin runner test; cli_test asserts the real resolved path via
-// resolveContainerBin().
-const containerBinaryPath = "/usr/local/bin/container"
 
 // baseApplecontainerSpec returns a spec valid under spec.Validate for the
 // applecontainer driver (image required, full immutable Isolation hardening,
@@ -436,12 +430,9 @@ func TestResolveContainerBin(t *testing.T) {
 	if got == "" {
 		t.Fatal("resolveContainerBin() = \"\", want a non-empty path")
 	}
-	for _, p := range containerBinaryPaths {
-		if got == p {
-			return
-		}
+	if !slices.Contains(containerBinaryPaths, got) {
+		t.Fatalf("resolveContainerBin() = %q, want one of %v", got, containerBinaryPaths)
 	}
-	t.Fatalf("resolveContainerBin() = %q, want one of %v", got, containerBinaryPaths)
 }
 
 // TestFactoryNew_ConstructsBackend pins that the factory's New closure builds a
