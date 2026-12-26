@@ -1,11 +1,12 @@
 // Package applecontainer implements the built-in `applecontainer` backend
-// (SPEC §7.12): a macOS/arm64 runtime driven through the external
-// /usr/local/bin/container CLI (the Phase-1 seam; a future XPC seam is a
-// roadmap item). The portable core (this file) is compiled on every GOOS and
-// delegates all operations to the package-local `containerAPI` boundary; tests
-// substitute fakeContainerAPI, so the backend logic is verifiable on any
-// platform while the real CLI seam lives in cli.go and the platform runner in
-// runner_darwin.go / runner_other.go.
+// (SPEC §7.12): a macOS/arm64 runtime driven through the external `container`
+// CLI — found at /usr/local/bin/container (signed pkg) or /opt/homebrew/bin/container
+// (Homebrew) — as the Phase-1 seam; a future XPC seam is a roadmap item. The
+// portable core (this file) is compiled on every GOOS and delegates all
+// operations to the package-local `containerAPI` boundary; tests substitute
+// fakeContainerAPI, so the backend logic is verifiable on any platform while
+// the real CLI seam lives in cli.go and the platform runner in runner_darwin.go
+// / runner_other.go.
 package applecontainer
 
 import (
@@ -26,17 +27,29 @@ const (
 	name = "applecontainer"
 	// priority orders selection (lower preferred; docker=0 is preferred).
 	priority = 20
-	// containerBinPath is the fixed /usr/local/bin/container binary the
-	// applecontainer backend drives (SPEC §7.12). It mirrors sandboxExec for
-	// the darwin/seatbelt backend. (The test package declares its own
-	// `containerBinaryPath` constant of the same value; this production
-	// constant exists so `go build ./...` does not depend on a _test.go symbol.)
-	containerBinPath = "/usr/local/bin/container"
+	// containerBinDefault is the preferred `container` CLI path (the signed
+	// installer pkg location). It is the argv[0] used when no candidate binary
+	// is resolvable (e.g. under test, where the CLI is not installed).
+	containerBinDefault = "/usr/local/bin/container"
 )
 
+// containerBinaryPaths lists the candidate locations of the `container` CLI the
+// applecontainer backend drives (SPEC §7.12). It mirrors sandboxExec for the
+// darwin/seatbelt backend. The CLI ships either via the signed installer pkg at
+// /usr/local/bin/container or via Homebrew on Apple Silicon at
+// /opt/homebrew/bin/container; the backend is available when ANY candidate
+// exists. (The test package declares its own `containerBinaryPath` constant
+// matching containerBinDefault; these production symbols exist so
+// `go build ./...` does not depend on a _test.go symbol.)
+var containerBinaryPaths = []string{
+	containerBinDefault,           // signed installer pkg
+	"/opt/homebrew/bin/container", // Homebrew (Apple Silicon)
+}
+
 // runner is the boundary between the portable backend/CLI logic and the OS: it
-// spawns a /usr/local/bin/container child. Tests substitute a fake runner; on
-// darwin the real implementation wraps os/exec with Setpgid + kill(-pgid).
+// spawns a `container` CLI child at the resolved candidate path. Tests
+// substitute a fake runner; on darwin the real implementation wraps os/exec
+// with Setpgid + kill(-pgid).
 type runner interface {
 	Start(ctx context.Context, ps ProcessSpec) (Process, error)
 }
@@ -118,6 +131,37 @@ func fileExistsReal(path string) bool {
 	return err == nil
 }
 
+// firstExisting returns the first path in paths for which exists reports true,
+// or "" when none do.
+func firstExisting(paths []string, exists func(string) bool) string {
+	for _, p := range paths {
+		if exists(p) {
+			return p
+		}
+	}
+
+	return ""
+}
+
+// anyPathExists reports whether any of the given paths exists on disk (as
+// decided by exists).
+func anyPathExists(paths []string, exists func(string) bool) bool {
+	return firstExisting(paths, exists) != ""
+}
+
+// resolveContainerBin returns the path of an installed `container` CLI: the
+// first candidate in containerBinaryPaths that exists on disk, or
+// containerBinDefault when none does (e.g. under test, where the CLI is not
+// installed). cli.go uses it as argv[0] so the backend drives whichever
+// candidate is actually present (signed pkg or Homebrew).
+func resolveContainerBin() string {
+	if p := firstExisting(containerBinaryPaths, fileExistsReal); p != "" {
+		return p
+	}
+
+	return containerBinDefault
+}
+
 // New returns an applecontainer backend over the given containerAPI and
 // options. The containerAPI is the runtime seam (in production the CLI adapter
 // newCLIAPI over the platform runner; in tests fakeContainerAPI). Optional
@@ -162,13 +206,15 @@ func (b *Backend) Driver() spec.Driver { return spec.DriverApplecontainer }
 func (b *Backend) Slug() string { return "applecontainer" }
 
 // Available reports whether the applecontainer backend is usable right now:
-// GOOS must be darwin, GOARCH must be arm64, /usr/local/bin/container must
-// exist, and the process must not run as root (the Apple Container runtime
-// refuses uid 0, SPEC §7.12). It is evaluated lazily during backend selection,
-// never at startup (A02/N35).
+// GOOS must be darwin, GOARCH must be arm64, a `container` CLI must exist at
+// one of the containerBinaryPaths candidates (/usr/local/bin/container from the
+// signed pkg, or /opt/homebrew/bin/container from Homebrew on Apple Silicon),
+// and the process must not run as root (the Apple Container runtime refuses
+// uid 0, SPEC §7.12). It is evaluated lazily during backend selection, never at
+// startup (A02/N35).
 func (b *Backend) Available() bool {
 	return b.cfg.goos == "darwin" && b.cfg.goarch == "arm64" &&
-		b.cfg.fileExists(containerBinPath) && b.cfg.euid() != 0
+		anyPathExists(containerBinaryPaths, b.cfg.fileExists) && b.cfg.euid() != 0
 }
 
 // compile-time checks that Backend satisfies the role interfaces it advertises.
@@ -251,7 +297,7 @@ func stripSlug(id string) string {
 // startup (A02/N35).
 func platformAvailable() bool {
 	return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" &&
-		fileExistsReal(containerBinPath) && os.Geteuid() != 0
+		anyPathExists(containerBinaryPaths, fileExistsReal) && os.Geteuid() != 0
 }
 
 // factory returns the backend.Factory for the applecontainer backend.

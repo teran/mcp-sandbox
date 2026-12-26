@@ -94,7 +94,7 @@ func sortedKeys(env map[string]string) []string {
 // <source>:<target> ...]` and returns the container id read from stdout
 // (trimmed).
 func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error) {
-	argv := []string{containerBinPath, "create", "--image", s.Image}
+	argv := []string{resolveContainerBin(), "create", "--image", s.Image}
 
 	envFile, err := c.writeEnvFile(s.Env, s.Secrets)
 	if err != nil {
@@ -120,7 +120,7 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 	target := stripSlug(id)
 	for _, sub := range []string{"stop", "rm"} {
-		if _, err := c.run(ctx, []string{containerBinPath, sub, target}); err != nil {
+		if _, err := c.run(ctx, []string{resolveContainerBin(), sub, target}); err != nil {
 			return fmt.Errorf("applecontainer: destroy %s: %w", sub, err)
 		}
 	}
@@ -132,7 +132,7 @@ func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 // req.Argv verbatim as an array (S11) and mapping the child's result onto
 // exec.Result.
 func (c *cliAPI) Exec(ctx context.Context, id string, req exec.Request) (*exec.Result, error) {
-	argv := []string{containerBinPath, "exec", stripSlug(id)}
+	argv := []string{resolveContainerBin(), "exec", stripSlug(id)}
 
 	envFile, err := c.writeEnvFile(req.Env, nil)
 	if err != nil {

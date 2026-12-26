@@ -23,9 +23,11 @@ import (
 	"github.com/teran/mcp-sandbox/infrastructure/backend"
 )
 
-// containerBinaryPath is the fixed /usr/local/bin/container binary the
-// applecontainer backend drives (SPEC §7.12). It mirrors sandboxExec for the
-// darwin/seatbelt backend.
+// containerBinaryPath is the default /usr/local/bin/container binary path the
+// applecontainer backend drives (SPEC §7.12), matching containerBinDefault /
+// containerBinaryPaths[0]. It is used as an arbitrary argv[0] by the
+// non-darwin runner test; cli_test asserts the real resolved path via
+// resolveContainerBin().
 const containerBinaryPath = "/usr/local/bin/container"
 
 // baseApplecontainerSpec returns a spec valid under spec.Validate for the
@@ -104,10 +106,35 @@ func newAvailableBackend(t *testing.T, goos, goarch string, fileExists func(stri
 
 func alwaysExists(string) bool { return true }
 
+// existsAt reports whether the probed path equals the given path. It lets the
+// availability tests isolate a single candidate binary location.
+func existsAt(path string) func(string) bool {
+	return func(p string) bool { return p == path }
+}
+
 func TestAvailable_AllConditionsMet(t *testing.T) {
 	b := newAvailableBackend(t, "darwin", "arm64", alwaysExists, func() int { return 1000 })
 	if !b.Available() {
 		t.Fatal("Available() = false, want true (darwin + arm64 + container + non-root)")
+	}
+}
+
+// TestAvailable_HomebrewPath pins the Apple-Silicon Homebrew install location:
+// availability is true when only /opt/homebrew/bin/container exists (the
+// signed-pkg /usr/local path is absent), which was the reported bug.
+func TestAvailable_HomebrewPath(t *testing.T) {
+	b := newAvailableBackend(t, "darwin", "arm64", existsAt("/opt/homebrew/bin/container"), func() int { return 1000 })
+	if !b.Available() {
+		t.Fatal("Available() = false, want true when /opt/homebrew/bin/container exists (Homebrew)")
+	}
+}
+
+// TestAvailable_SignedPkgPath pins the signed-installer location: availability
+// is true when only /usr/local/bin/container exists.
+func TestAvailable_SignedPkgPath(t *testing.T) {
+	b := newAvailableBackend(t, "darwin", "arm64", existsAt("/usr/local/bin/container"), func() int { return 1000 })
+	if !b.Available() {
+		t.Fatal("Available() = false, want true when /usr/local/bin/container exists (signed pkg)")
 	}
 }
 
@@ -372,6 +399,49 @@ func TestFileExistsReal(t *testing.T) {
 	if fileExistsReal(missing) {
 		t.Fatalf("fileExistsReal(%q) = true, want false (missing path)", missing)
 	}
+}
+
+// TestFirstExisting pins firstExisting: it returns the first path the predicate
+// accepts, or "" when none do (including an empty candidate list).
+func TestFirstExisting(t *testing.T) {
+	exists := func(p string) bool { return p == "/b" }
+	if got := firstExisting([]string{"/a", "/b", "/c"}, exists); got != "/b" {
+		t.Fatalf("firstExisting = %q, want /b (first match)", got)
+	}
+	if got := firstExisting([]string{"/a", "/c"}, exists); got != "" {
+		t.Fatalf("firstExisting = %q, want \"\" (no match)", got)
+	}
+	if got := firstExisting(nil, exists); got != "" {
+		t.Fatalf("firstExisting(nil) = %q, want \"\"", got)
+	}
+}
+
+// TestAnyPathExists pins anyPathExists: true when any candidate path exists
+// (e.g. the Homebrew path), false when none do.
+func TestAnyPathExists(t *testing.T) {
+	homebrew := existsAt("/opt/homebrew/bin/container")
+	if !anyPathExists(containerBinaryPaths, homebrew) {
+		t.Fatal("anyPathExists = false, want true (Homebrew candidate present)")
+	}
+	if anyPathExists(containerBinaryPaths, func(string) bool { return false }) {
+		t.Fatal("anyPathExists = true, want false (no candidate present)")
+	}
+}
+
+// TestResolveContainerBin pins resolveContainerBin: it always returns a
+// non-empty path and it is always one of the candidate locations (a real
+// installed binary when present, else containerBinDefault).
+func TestResolveContainerBin(t *testing.T) {
+	got := resolveContainerBin()
+	if got == "" {
+		t.Fatal("resolveContainerBin() = \"\", want a non-empty path")
+	}
+	for _, p := range containerBinaryPaths {
+		if got == p {
+			return
+		}
+	}
+	t.Fatalf("resolveContainerBin() = %q, want one of %v", got, containerBinaryPaths)
 }
 
 // TestFactoryNew_ConstructsBackend pins that the factory's New closure builds a

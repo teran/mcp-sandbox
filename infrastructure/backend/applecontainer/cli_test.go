@@ -139,7 +139,7 @@ func TestCLI_Create_BuildsArgvArray(t *testing.T) {
 		t.Fatalf("runner starts = %d, want 1", len(r.starts))
 	}
 	argv := r.starts[0].Argv
-	if len(argv) < 2 || argv[0] != containerBinaryPath || argv[1] != "create" {
+	if len(argv) < 2 || argv[0] != resolveContainerBin() || argv[1] != "create" {
 		t.Fatalf("argv = %q, want [<container binary> create ...]", argv)
 	}
 	if !containsToken(argv, "--image") || !containsToken(argv, s.Image) {
@@ -224,7 +224,7 @@ func TestCLI_Exec_BuildsArgvArray(t *testing.T) {
 		t.Fatalf("result = %+v, want exit 3 / out / err", res)
 	}
 	argv := r.starts[0].Argv
-	if len(argv) < 3 || argv[0] != containerBinaryPath || argv[1] != "exec" {
+	if len(argv) < 3 || argv[0] != resolveContainerBin() || argv[1] != "exec" {
 		t.Fatalf("argv = %q, want [<container binary> exec <id> ...]", argv)
 	}
 	// The id is passed as the target; the req argv is appended verbatim as an
@@ -276,7 +276,7 @@ func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
 	argv := r.starts[0].Argv
 
 	// Shape: [<binary> exec <id> [--env-file <tmpfs>] <req.Argv...>].
-	if len(argv) < 4 || argv[0] != containerBinaryPath || argv[1] != "exec" {
+	if len(argv) < 4 || argv[0] != resolveContainerBin() || argv[1] != "exec" {
 		t.Fatalf("argv = %q, want [<container binary> exec <id> ...]", argv)
 	}
 	if argv[2] != "raw456" {
@@ -349,8 +349,8 @@ func TestCLI_Destroy_StopsThenRemoves(t *testing.T) {
 		t.Fatalf("destroy argv sequence = %q / %q, want stop then rm", argvs[0], argvs[1])
 	}
 	for _, argv := range argvs {
-		if argv[0] != containerBinaryPath {
-			t.Fatalf("destroy argv[0] = %q, want %q", argv[0], containerBinaryPath)
+		if argv[0] != resolveContainerBin() {
+			t.Fatalf("destroy argv[0] = %q, want %q", argv[0], resolveContainerBin())
 		}
 	}
 }
