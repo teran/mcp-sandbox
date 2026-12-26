@@ -34,6 +34,31 @@ func TestDockerBackend_Registered(t *testing.T) {
 	}
 }
 
+// TestApplecontainerBackend_Registered guards the composition root (SPEC §6.3):
+// the concrete applecontainer backend must be blank-imported so its init()
+// registers it into backend.Default. Regression: without the blank import in
+// main.go the applecontainer factory (and its driver.Default builder) is absent,
+// so a profile declaring driver: applecontainer fails with "unknown driver" and
+// the backend can never be selected.
+func TestApplecontainerBackend_Registered(t *testing.T) {
+	f, ok := backend.Default.Get("applecontainer")
+	if !ok {
+		t.Fatal("applecontainer backend is not registered in backend.Default; missing blank import in main.go")
+	}
+	// The registration key (Factory.Name) equals the driver name
+	// (spec.DriverApplecontainer), so a successful Get("applecontainer") is the
+	// proof that spec.DriverApplecontainer resolves at the composition root.
+	if f.Name != "applecontainer" {
+		t.Fatalf("factory Name = %q, want applecontainer", f.Name)
+	}
+	if !f.Capabilities.Lifecycle || !f.Capabilities.Executable {
+		t.Fatalf("applecontainer backend must advertise Lifecycle+Executable, got %+v", f.Capabilities)
+	}
+	if f.Capabilities.Introspectable {
+		t.Fatal("applecontainer backend must NOT advertise Introspectable (SPEC §7.12)")
+	}
+}
+
 func newTestLogger(t *testing.T) *logging.Logger {
 	t.Helper()
 	l, err := logging.New(logging.Options{})

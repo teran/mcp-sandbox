@@ -20,9 +20,12 @@ import (
 	applicationprofile "github.com/teran/mcp-sandbox/application/profile"
 	sandboxtool "github.com/teran/mcp-sandbox/application/tools/sandbox"
 	"github.com/teran/mcp-sandbox/infrastructure/backend"
-	// Blank-import the concrete docker backend so its init() registers it into
-	// backend.Default (SPEC §6.3). Without this the registry has zero backends
-	// and every capability dispatch fails with ErrNoAvailableBackend.
+	// Blank-import the concrete backends so each init() registers it into
+	// backend.Default (SPEC §6.3). Without this the registry is missing those
+	// backends/drivers and the capability dispatch fails with
+	// ErrNoAvailableBackend (or "unknown driver" for a profile that selects
+	// one).
+	_ "github.com/teran/mcp-sandbox/infrastructure/backend/applecontainer"
 	_ "github.com/teran/mcp-sandbox/infrastructure/backend/darwin"
 	_ "github.com/teran/mcp-sandbox/infrastructure/backend/docker"
 	"github.com/teran/mcp-sandbox/infrastructure/logging"
