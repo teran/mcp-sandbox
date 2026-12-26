@@ -85,7 +85,14 @@ func (c *cliAPI) runOk(ctx context.Context, argv []string, operation string) (*R
 // file directly under c.envDir (tmpfs) and returns its path. It returns "",
 // nil when there is nothing to write so no --env-file is emitted. Secret
 // values live only on the tmpfs file — never in argv (S02).
-func (c *cliAPI) writeEnvFile(env map[string]string, secrets []spec.SecretRef) (string, error) {
+//
+// unique is a per-sandbox-session component (the client session id on Create,
+// the container id on Exec) folded into the file name so concurrent sessions
+// never share an env-file path (X05): the previous fixed "envfile" name let
+// concurrent sandboxes overwrite each other's file, exposing one session's
+// secrets to another. The component is sanitized before it becomes a filename
+// so a hostile id cannot redirect the write (S02).
+func (c *cliAPI) writeEnvFile(env map[string]string, secrets []spec.SecretRef, unique string) (string, error) {
 	if len(env) == 0 && len(secrets) == 0 {
 		return "", nil
 	}
@@ -98,12 +105,32 @@ func (c *cliAPI) writeEnvFile(env map[string]string, secrets []spec.SecretRef) (
 		lines = append(lines, s.Name+"="+s.Value)
 	}
 
-	path := filepath.Join(c.envDir, "envfile")
+	path := filepath.Join(c.envDir, "envfile-"+sanitizeEnvFileComponent(unique))
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), envFileMode); err != nil {
 		return "", fmt.Errorf("applecontainer: write env-file: %w", err)
 	}
 
 	return path, nil
+}
+
+// sanitizeEnvFileComponent reduces a session/container id to a safe single
+// filename component: alphanumerics plus '-', '_' and '.' are kept, and
+// anything else (including '/', path separators and "..") becomes '_'. This
+// keeps the per-session env-file name inside c.envDir and free of traversal,
+// so a hostile id cannot redirect the tmpfs write (S02/X05).
+func sanitizeEnvFileComponent(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+
+	return b.String()
 }
 
 // sortedKeys returns the keys of env sorted for determinism.
@@ -281,7 +308,7 @@ func networkFlag(mode spec.NetworkMode) (value string, emit bool, err error) {
 func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error) {
 	argv := []string{resolveContainerBin(), "create"}
 
-	envFile, err := c.writeEnvFile(s.Env, s.Secrets)
+	envFile, err := c.writeEnvFile(s.Env, s.Secrets, s.ClientSessionID)
 	if err != nil {
 		return "", fmt.Errorf("applecontainer: create: %w", err)
 	}
@@ -371,7 +398,7 @@ func isNotFound(stderr string) bool {
 func (c *cliAPI) Exec(ctx context.Context, id string, req exec.Request) (*exec.Result, error) {
 	argv := []string{resolveContainerBin(), "exec"}
 
-	envFile, err := c.writeEnvFile(req.Env, nil)
+	envFile, err := c.writeEnvFile(req.Env, nil, stripSlug(id))
 	if err != nil {
 		return nil, fmt.Errorf("applecontainer: exec: %w", err)
 	}

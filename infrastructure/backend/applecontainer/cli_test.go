@@ -828,7 +828,7 @@ func TestCLI_WriteEnvFile_Error(t *testing.T) {
 	r := newFakeCLIRunner()
 	c := newCLIAPI(r, blocked)
 
-	if _, err := c.writeEnvFile(map[string]string{"A": "1"}, nil); err == nil {
+	if _, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "sess-1"); err == nil {
 		t.Fatal("writeEnvFile should error when the env-file root is not writable")
 	}
 
@@ -840,6 +840,71 @@ func TestCLI_WriteEnvFile_Error(t *testing.T) {
 	execReq := exec.Request{Argv: []string{"ls"}, Env: map[string]string{"A": "1"}}
 	if _, err := c.Exec(context.Background(), "raw456", execReq); err == nil {
 		t.Fatal("Exec should propagate the env-file write error")
+	}
+}
+
+// TestCLI_EnvFile_PerSessionUniquePath pins the per-session env-file path fix
+// (X05): the tmpfs env-file root is shared across every sandbox session (the
+// factory uses os.TempDir()), so a FIXED "envfile" name would let concurrent
+// sessions overwrite each other's 0600 file — leaking one session's secrets to
+// another. writeEnvFile must fold the per-session component (the client session
+// id on Create, the container id on Exec) into the file name so two different
+// sessions never share a path. A mutation that reverts to the fixed "envfile"
+// name (the original bug) fails here.
+func TestCLI_EnvFile_PerSessionUniquePath(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+
+	p1, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "session-one")
+	if err != nil {
+		t.Fatalf("writeEnvFile(session-one): %v", err)
+	}
+	p2, err := c.writeEnvFile(map[string]string{"B": "2"}, nil, "session-two")
+	if err != nil {
+		t.Fatalf("writeEnvFile(session-two): %v", err)
+	}
+	if p1 == p2 {
+		t.Fatalf("env-file paths must be unique per session, got both %q (shared fixed name)", p1)
+	}
+	// Each path stays inside the tmpfs envDir.
+	if filepath.Dir(p1) != c.envDir || filepath.Dir(p2) != c.envDir {
+		t.Fatalf("env-file dirs = %q / %q, want both %q (tmpfs)", filepath.Dir(p1), filepath.Dir(p2), c.envDir)
+	}
+}
+
+// TestCLI_EnvFile_SanitizesComponent pins that a hostile per-session component
+// (e.g. a path-traversal id like "../../etc") is sanitized into a safe single
+// filename component, so it can never redirect the tmpfs env-file write outside
+// c.envDir (S02/X05). A mutation that joins the raw id into the path fails here.
+func TestCLI_EnvFile_SanitizesComponent(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+
+	p, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "../../etc/passwd")
+	if err != nil {
+		t.Fatalf("writeEnvFile(hostile id): %v", err)
+	}
+	if filepath.Dir(p) != c.envDir {
+		t.Fatalf("env-file dir = %q, want %q (hostile id must not escape envDir)", filepath.Dir(p), c.envDir)
+	}
+	if filepath.Base(p) != "envfile-.._.._etc_passwd" {
+		t.Fatalf("env-file base = %q, want %q (slashes sanitized, dots kept within a single component)", filepath.Base(p), "envfile-.._.._etc_passwd")
+	}
+}
+
+// TestCLI_EnvFile_PathIsFixedConstant confirms the production seam still writes
+// under a stable, deterministic prefix so the per-session component is the only
+// differentiator (this also guards the "envfile-" base used by
+// TestCLI_EnvFile_SanitizesComponent).
+func TestCLI_EnvFile_PathIsFixedConstant(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+	p, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "sess")
+	if err != nil {
+		t.Fatalf("writeEnvFile: %v", err)
+	}
+	if filepath.Base(p) != "envfile-sess" {
+		t.Fatalf("env-file base = %q, want %q", filepath.Base(p), "envfile-sess")
 	}
 }
 
