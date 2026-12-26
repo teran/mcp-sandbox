@@ -46,6 +46,11 @@ type fakeCLIRunner struct {
 	starts []ProcessSpec
 	result *Result
 	err    error
+
+	// failOnStart, when > 0, makes the n-th Start return err (default 0 = never).
+	// It lets a test fail the `container start` invocation (the 2nd Start of a
+	// Create) after the create succeeded.
+	failOnStart int
 }
 
 func newFakeCLIRunner() *fakeCLIRunner {
@@ -53,7 +58,11 @@ func newFakeCLIRunner() *fakeCLIRunner {
 }
 
 func (f *fakeCLIRunner) Start(_ context.Context, ps ProcessSpec) (Process, error) {
-	if f.err != nil {
+	if f.failOnStart > 0 {
+		if len(f.starts)+1 == f.failOnStart {
+			return nil, f.err
+		}
+	} else if f.err != nil {
 		return nil, f.err
 	}
 	f.starts = append(f.starts, ps)
@@ -135,8 +144,9 @@ func TestCLI_Create_BuildsArgvArray(t *testing.T) {
 	if id != "cont-xyz" {
 		t.Fatalf("Create id = %q, want cont-xyz (from runner stdout, trimmed)", id)
 	}
-	if r.starts == nil || len(r.starts) != 1 {
-		t.Fatalf("runner starts = %d, want 1", len(r.starts))
+	// Create emits two invocations: `create ...` then `start <id>`.
+	if r.starts == nil || len(r.starts) != 2 {
+		t.Fatalf("runner starts = %d, want 2 (create then start)", len(r.starts))
 	}
 	argv := r.starts[0].Argv
 	if len(argv) < 2 || argv[0] != resolveContainerBin() || argv[1] != "create" {
@@ -147,6 +157,62 @@ func TestCLI_Create_BuildsArgvArray(t *testing.T) {
 	}
 	if !containsToken(argv, "--mount") {
 		t.Fatalf("argv = %q, want a --mount flag for the bind mount", argv)
+	}
+	// The keep-alive init command is the trailing argv array (S11) so the
+	// container stays running after `start` (BSD-portable sleep, SPEC §7.5).
+	if !slices.Equal(argv[len(argv)-len(keepAliveArgv):], keepAliveArgv) {
+		t.Fatalf("create argv tail = %q, want keep-alive %q", argv[len(argv)-len(keepAliveArgv):], keepAliveArgv)
+	}
+	// The second invocation boots the created (stopped) container by the
+	// returned id so `exec` finds a running container.
+	startArgv := r.starts[1].Argv
+	if len(startArgv) < 3 || startArgv[0] != resolveContainerBin() || startArgv[1] != "start" {
+		t.Fatalf("start argv = %q, want [<container binary> start <id>]", startArgv)
+	}
+	if startArgv[2] != id {
+		t.Fatalf("start target = %q, want the returned id %q", startArgv[2], id)
+	}
+}
+
+// TestCLI_Create_LeavesContainerRunning pins the running-container contract
+// that fixes the "container not found" bug: `container create` alone leaves a
+// container STOPPED, and `container exec <id>` reports it as not found unless it
+// is running (SPEC §7.12). Create must therefore run `container start <id>` on
+// the created container so the returned id is addressable by subsequent
+// Exec/Destroy. A mutation that drops the `start` invocation (create-only, the
+// original bug) fails here.
+func TestCLI_Create_LeavesContainerRunning(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+
+	id, err := c.Create(context.Background(), baseApplecontainerSpec())
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	argvs := r.recordedArgvs()
+	if len(argvs) != 2 {
+		t.Fatalf("runner starts = %d, want 2 (create then start)", len(argvs))
+	}
+	if argvs[0][1] != "create" {
+		t.Fatalf("first invocation = %q, want create", argvs[0])
+	}
+	// The created container is started by the returned id, so Exec/Destroy
+	// address the same running container.
+	if len(argvs[1]) < 3 || argvs[1][1] != "start" || argvs[1][2] != id {
+		t.Fatalf("second invocation = %q, want start %q", argvs[1], id)
+	}
+}
+
+// TestCLI_Create_StartError pins that a failure to boot the created container
+// (the `container start` invocation) is surfaced from Create, so a create that
+// cannot be started fails closed instead of returning an unaddressable id.
+func TestCLI_Create_StartError(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.failOnStart = 2 // fail the `container start` invocation, after create
+	r.err = errors.New("start failed")
+	c := newCLIUnderTest(t, r)
+	if _, err := c.Create(context.Background(), baseApplecontainerSpec()); err == nil {
+		t.Fatal("Create should propagate the container start error")
 	}
 }
 
@@ -375,8 +441,8 @@ func TestCLI_NeverDrivesMachineSubcommand(t *testing.T) {
 	}
 
 	argvs := r.recordedArgvs()
-	if len(argvs) != 4 { // create + exec + stop + rm
-		t.Fatalf("runner starts = %d, want 4", len(argvs))
+	if len(argvs) != 5 { // create + start + exec + stop + rm
+		t.Fatalf("runner starts = %d, want 5", len(argvs))
 	}
 	if anyArgvContainsMachine(argvs) {
 		t.Fatal("an invocation contains the `machine` subcommand — forbidden")

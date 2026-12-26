@@ -34,6 +34,14 @@ type cliAPI struct {
 // env/secrets (S02): only the sandbox user may read it.
 const envFileMode os.FileMode = 0o600
 
+// keepAliveArgv is the keep-alive init process appended to `container create`
+// so the created container, once `container start`ed, stays running and is
+// addressable by `container exec`. It is the BSD-portable `sleep 2147483647`
+// (SPEC §7.5/§7.12) — the Apple container runtime runs Linux containers, where
+// the docker backend's GNU-ism `sleep infinity` does not apply; 2147483647
+// seconds is ~68 years, so the sandbox lives for the whole session.
+var keepAliveArgv = []string{"sleep", "2147483647"}
+
 // newCLIAPI returns a cliAPI over the given runner, writing tmpfs env-files
 // under envDir.
 func newCLIAPI(r runner, envDir string) *cliAPI {
@@ -91,8 +99,16 @@ func sortedKeys(env map[string]string) []string {
 // ---------------------------------------------------------------------------
 
 // Create builds `container create --image <image> [--env-file <tmpfs>] [--mount
-// <source>:<target> ...]` and returns the container id read from stdout
-// (trimmed).
+// <source>:<target> ...] sleep 2147483647`, reads the container id from stdout,
+// then runs `container start <id>` so the created container is left RUNNING and
+// addressable by the returned id for subsequent `container exec` / `container
+// stop` / `container rm`.
+//
+// The explicit `start` step is required by the CLI semantics: `container create`
+// alone leaves the container STOPPED (SPEC §7.12), and `container exec <id>`
+// reports the container as "not found" unless it is running. The BSD-portable
+// keep-alive (`sleep 2147483647`) is the container's init process so that once
+// started it does not immediately exit and drop back to stopped.
 func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error) {
 	argv := []string{resolveContainerBin(), "create", "--image", s.Image}
 
@@ -106,13 +122,24 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 	for _, m := range s.Mounts {
 		argv = append(argv, "--mount", m.Source+":"+m.Target)
 	}
+	// Keep-alive init process (trailing argv array, S11) so the container stays
+	// running after `start` and is addressable by `container exec`.
+	argv = append(argv, keepAliveArgv...)
 
 	res, err := c.run(ctx, argv)
 	if err != nil {
 		return "", fmt.Errorf("applecontainer: create: %w", err)
 	}
 
-	return strings.TrimSpace(string(res.Stdout)), nil
+	id := strings.TrimSpace(string(res.Stdout))
+
+	// `container create` leaves the container stopped; boot it (detached) so the
+	// returned id is a running container that Exec/Destroy can address.
+	if _, err := c.run(ctx, []string{resolveContainerBin(), "start", id}); err != nil {
+		return "", fmt.Errorf("applecontainer: create: start: %w", err)
+	}
+
+	return id, nil
 }
 
 // Destroy builds `container stop <id>` then `container rm <id>`. The id is
