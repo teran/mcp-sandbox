@@ -228,7 +228,6 @@ func TestCLI_Create_EmitsResourceAndHardeningFlags(t *testing.T) {
 		{"--cap-drop", "ALL"},
 		{"--tmpfs", "/tmp"},
 		{"--workdir", "/work"},
-		{"--network", "bridge"},
 	}
 	for _, p := range wantPairs {
 		if !containsAdjacent(argv, p[0], p[1]) {
@@ -241,21 +240,29 @@ func TestCLI_Create_EmitsResourceAndHardeningFlags(t *testing.T) {
 			t.Fatalf("argv = %q, want %s", argv, flag)
 		}
 	}
+	// The base spec uses bridge networking, which the Apple container runtime
+	// has NO built-in network for — the bridge-equivalent default dedicated-IP
+	// network, so NO --network flag is emitted (see TestCLI_Create_NetworkMode).
+	if containsToken(argv, "--network") {
+		t.Fatalf("argv = %q, bridge must not emit --network on applecontainer", argv)
+	}
 
 	// All options precede the positional image; the keep-alive is the tail.
 	imgIdx := slices.Index(argv, baseApplecontainerSpec().Image)
 	if imgIdx == -1 {
 		t.Fatalf("argv = %q, want the positional image", argv)
 	}
-	if slices.Index(argv, "--cpus") > imgIdx || slices.Index(argv, "--network") > imgIdx {
+	if slices.Index(argv, "--cpus") > imgIdx {
 		t.Fatalf("argv = %q, resource options must precede the positional image", argv)
 	}
 }
 
 // TestCLI_Create_NoFlagsWhenUnset pins point-5 minimalism: a spec whose
 // resource/user/management fields are zero/unset emits NO --cpus/--memory/
-// --uid/--gid/--read-only/--cap-drop/--tmpfs/--rm/--workdir/--network — only the
-// positional image and the keep-alive tail remain.
+// --uid/--gid/--read-only/--cap-drop/--tmpfs/--rm/--workdir — only the positional
+// image and the keep-alive tail remain. Network is the one exception: an empty
+// NetworkMode is the isolation default (none), so it still emits `--network
+// none` (see TestCLI_Create_NetworkMode).
 func TestCLI_Create_NoFlagsWhenUnset(t *testing.T) {
 	r := newFakeCLIRunner()
 	c := newCLIUnderTest(t, r)
@@ -267,11 +274,15 @@ func TestCLI_Create_NoFlagsWhenUnset(t *testing.T) {
 	argv := r.starts[0].Argv
 	for _, flag := range []string{
 		"--cpus", "--memory", "--uid", "--gid", "--read-only",
-		"--cap-drop", "--tmpfs", "--rm", "--workdir", "--network",
+		"--cap-drop", "--tmpfs", "--rm", "--workdir",
 	} {
 		if containsToken(argv, flag) {
 			t.Fatalf("argv = %q, must not contain %s when unset", argv, flag)
 		}
+	}
+	// Empty network mode is the isolation default (none) on the Apple runtime.
+	if !containsAdjacent(argv, "--network", "none") {
+		t.Fatalf("argv = %q, empty NetworkMode must emit --network none", argv)
 	}
 	if !containsToken(argv, s.Image) {
 		t.Fatalf("argv = %q, want the positional image %q", argv, s.Image)
@@ -291,6 +302,68 @@ func containsAdjacent(argv []string, tokA, tokB string) bool {
 	}
 
 	return false
+}
+
+// TestCLI_Create_NetworkMode pins the Apple-container network mapping (the
+// bridge bug fix): the runtime (v1.8.0) has NO built-in network named "bridge",
+// so a spec must never emit `--network bridge` — create fails with "network
+// bridge not found". Instead:
+//   - NetworkNone (and empty, the isolation default) → emit `--network none`;
+//   - NetworkBridge → emit NO --network flag (the runtime's default
+//     dedicated-IP network is the bridge equivalent on Apple container);
+//   - any other mode (e.g. host, or an un-mappable user network) → error, so we
+//     never emit an invalid --network that fails create.
+func TestCLI_Create_NetworkMode(t *testing.T) {
+	cases := []struct {
+		name       string
+		mode       spec.NetworkMode
+		wantEmit   bool   // whether --network is expected in argv
+		wantValue  string // expected --network value when emitted
+		wantErrSub string // expected error substring when the mode is unsupported
+	}{
+		{name: "none", mode: spec.NetworkNone, wantEmit: true, wantValue: "none"},
+		{name: "empty defaults to none", mode: "", wantEmit: true, wantValue: "none"},
+		{name: "bridge omits flag", mode: spec.NetworkBridge, wantEmit: false},
+		{name: "host unsupported", mode: spec.NetworkHost, wantErrSub: "unsupported network mode"},
+		{name: "unknown unsupported", mode: spec.NetworkMode("customnet"), wantErrSub: "unsupported network mode"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			r := newFakeCLIRunner()
+			c := newCLIUnderTest(t, r)
+			s := baseApplecontainerSpec()
+			s.Isolation.NetworkMode = testCase.mode
+
+			id, err := c.Create(context.Background(), s)
+			if testCase.wantErrSub != "" {
+				if err == nil {
+					t.Fatalf("Create(%q) should error for an unsupported network mode", testCase.mode)
+				}
+				if !strings.Contains(err.Error(), testCase.wantErrSub) {
+					t.Fatalf("Create(%q) error = %q, want substring %q", testCase.mode, err.Error(), testCase.wantErrSub)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatalf("Create(%q): %v", testCase.mode, err)
+			}
+			if id != "cont-xyz" {
+				t.Fatalf("Create(%q) id = %q, want cont-xyz", testCase.mode, id)
+			}
+			argv := r.starts[0].Argv
+			if testCase.wantEmit {
+				if !containsAdjacent(argv, "--network", testCase.wantValue) {
+					t.Fatalf("argv = %q, want --network %s for mode %q", argv, testCase.wantValue, testCase.mode)
+				}
+			} else {
+				if containsToken(argv, "--network") {
+					t.Fatalf("argv = %q, must not contain --network for mode %q", argv, testCase.mode)
+				}
+			}
+		})
+	}
 }
 
 // TestCLI_FlagValueHelpers pins the pure create-flag renderers: cpusFlagValue

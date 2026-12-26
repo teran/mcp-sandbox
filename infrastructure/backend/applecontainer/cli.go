@@ -187,7 +187,7 @@ const tmpfsWorkdirPath = "/tmp"
 // --rm, non-root --uid/--gid, --tmpfs, --cpus, --memory) are emitted here and
 // therefore claimed applied; the one hardening knob with no CLI option
 // (no-new-privileges) stays in the spec's REDUCED-POSTURE marker (driver.go).
-func createFlags(s spec.SandboxSpec, argv []string) []string {
+func createFlags(s spec.SandboxSpec, argv []string) ([]string, error) {
 	iso := s.Isolation
 
 	if iso.NanoCPUs > 0 {
@@ -217,11 +217,41 @@ func createFlags(s spec.SandboxSpec, argv []string) []string {
 	if s.WorkingDir != "" {
 		argv = append(argv, "--workdir", s.WorkingDir)
 	}
-	if iso.NetworkMode != "" {
-		argv = append(argv, "--network", string(iso.NetworkMode))
+	value, emit, err := networkFlag(iso.NetworkMode)
+	if err != nil {
+		return nil, err
+	}
+	if emit {
+		argv = append(argv, "--network", value)
 	}
 
-	return argv
+	return argv, nil
+}
+
+// networkFlag maps a spec.NetworkMode onto the Apple `container` CLI's network
+// handling. The Apple container runtime (v1.8.0) has NO built-in network named
+// "bridge", so docker-style network modes do not map 1:1 — emitting
+// `--network bridge` fails create with "network bridge not found". Instead:
+//
+//   - NetworkNone (and the empty mode — the design defaults the network to none
+//     for isolation) → emit `--network none`;
+//   - NetworkBridge → emit NO --network flag: the container uses the runtime's
+//     default dedicated-IP network (e.g. 192.168.64.5/24), the bridge equivalent
+//     on Apple container;
+//   - any other mode (e.g. NetworkHost, which a VM has no host-network namespace
+//     for) → error, so we NEVER emit an invalid --network that fails create.
+//
+// It returns the flag value to emit, whether a --network flag should be emitted
+// at all, and an error for modes the runtime cannot honour.
+func networkFlag(mode spec.NetworkMode) (value string, emit bool, err error) {
+	switch mode {
+	case spec.NetworkNone, "":
+		return "none", true, nil
+	case spec.NetworkBridge:
+		return "", false, nil
+	default:
+		return "", false, fmt.Errorf("applecontainer: unsupported network mode %q on applecontainer", mode)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +293,10 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 	}
 	// Resource/user/management options (only those with a set/non-default value),
 	// emitted BEFORE the positional image.
-	argv = createFlags(s, argv)
+	argv, err = createFlags(s, argv)
+	if err != nil {
+		return "", fmt.Errorf("applecontainer: create: %w", err)
+	}
 	// The image is positional (no --image); the keep-alive init process is the
 	// trailing argv array (S11), so `container start <id>` leaves a running,
 	// addressable container.
