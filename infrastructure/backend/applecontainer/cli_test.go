@@ -152,11 +152,29 @@ func TestCLI_Create_BuildsArgvArray(t *testing.T) {
 	if len(argv) < 2 || argv[0] != resolveContainerBin() || argv[1] != "create" {
 		t.Fatalf("argv = %q, want [<container binary> create ...]", argv)
 	}
-	if !containsToken(argv, "--image") || !containsToken(argv, s.Image) {
-		t.Fatalf("argv = %q, want --image %q", argv, s.Image)
+	// The image is POSITIONAL (`container create <image> ...`) — there is NO
+	// `--image` option on the Apple container CLI. A `--image` flag fails with
+	// rc=64 and leaves no container behind.
+	if containsToken(argv, "--image") {
+		t.Fatalf("argv = %q, must not contain a --image flag (image is positional)", argv)
+	}
+	if !containsToken(argv, s.Image) {
+		t.Fatalf("argv = %q, want the image %q as a positional argument", argv, s.Image)
 	}
 	if !containsToken(argv, "--mount") {
 		t.Fatalf("argv = %q, want a --mount flag for the bind mount", argv)
+	}
+	// The mount uses the CLI's key=value form: type=bind,source=...,target=...
+	// [,readonly] — not the docker `source:target` shorthand.
+	mountVal := ""
+	for i, a := range argv {
+		if a == "--mount" && i+1 < len(argv) {
+			mountVal = argv[i+1]
+		}
+	}
+	wantMount := "type=bind,source=/data,target=/data,readonly"
+	if mountVal != wantMount {
+		t.Fatalf("--mount value = %q, want %q (read-only bind, key=value form)", mountVal, wantMount)
 	}
 	// The keep-alive init command is the trailing argv array (S11) so the
 	// container stays running after `start` (BSD-portable sleep, SPEC §7.5).
@@ -171,6 +189,133 @@ func TestCLI_Create_BuildsArgvArray(t *testing.T) {
 	}
 	if startArgv[2] != id {
 		t.Fatalf("start target = %q, want the returned id %q", startArgv[2], id)
+	}
+}
+
+// TestCLI_Create_EmitsResourceAndHardeningFlags pins that Create maps the
+// profile/spec resource, user and management knobs onto `container create`
+// options (point 5): --cpus (from NanoCPUs), --memory (from Memory with a
+// K/M/G/T/P suffix), --uid/--gid (non-root user), --read-only, --cap-drop ALL,
+// --tmpfs, --rm, --workdir and --network — all emitted BEFORE the positional
+// image. Flags are emitted only when the spec actually provides a value.
+func TestCLI_Create_EmitsResourceAndHardeningFlags(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+
+	if _, err := c.Create(context.Background(), baseApplecontainerSpec()); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	argv := r.starts[0].Argv
+
+	wantPairs := [][2]string{
+		{"--cpus", "1"},      // NanoCPUs 1e9 -> 1 core
+		{"--memory", "512M"}, // 512<<20 -> 512M
+		{"--uid", "1000"},    // non-root user
+		{"--gid", "1000"},
+		{"--cap-drop", "ALL"},
+		{"--tmpfs", "/tmp"},
+		{"--workdir", "/work"},
+		{"--network", "bridge"},
+	}
+	for _, p := range wantPairs {
+		if !containsAdjacent(argv, p[0], p[1]) {
+			t.Fatalf("argv = %q, want %s %s", argv, p[0], p[1])
+		}
+	}
+	// Boolean hardening flags.
+	for _, flag := range []string{"--read-only", "--rm"} {
+		if !containsToken(argv, flag) {
+			t.Fatalf("argv = %q, want %s", argv, flag)
+		}
+	}
+
+	// All options precede the positional image; the keep-alive is the tail.
+	imgIdx := slices.Index(argv, baseApplecontainerSpec().Image)
+	if imgIdx == -1 {
+		t.Fatalf("argv = %q, want the positional image", argv)
+	}
+	if slices.Index(argv, "--cpus") > imgIdx || slices.Index(argv, "--network") > imgIdx {
+		t.Fatalf("argv = %q, resource options must precede the positional image", argv)
+	}
+}
+
+// TestCLI_Create_NoFlagsWhenUnset pins point-5 minimalism: a spec whose
+// resource/user/management fields are zero/unset emits NO --cpus/--memory/
+// --uid/--gid/--read-only/--cap-drop/--tmpfs/--rm/--workdir/--network — only the
+// positional image and the keep-alive tail remain.
+func TestCLI_Create_NoFlagsWhenUnset(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+
+	s := spec.SandboxSpec{Image: "docker.io/library/alpine:3.20"}
+	if _, err := c.Create(context.Background(), s); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	argv := r.starts[0].Argv
+	for _, flag := range []string{
+		"--cpus", "--memory", "--uid", "--gid", "--read-only",
+		"--cap-drop", "--tmpfs", "--rm", "--workdir", "--network",
+	} {
+		if containsToken(argv, flag) {
+			t.Fatalf("argv = %q, must not contain %s when unset", argv, flag)
+		}
+	}
+	if !containsToken(argv, s.Image) {
+		t.Fatalf("argv = %q, want the positional image %q", argv, s.Image)
+	}
+	if !slices.Equal(argv[len(argv)-len(keepAliveArgv):], keepAliveArgv) {
+		t.Fatalf("create argv tail = %q, want keep-alive %q", argv[len(argv)-len(keepAliveArgv):], keepAliveArgv)
+	}
+}
+
+// containsAdjacent reports whether argv contains the two tokens tokA, tokB in
+// that order and adjacent.
+func containsAdjacent(argv []string, tokA, tokB string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == tokA && argv[i+1] == tokB {
+			return true
+		}
+	}
+
+	return false
+}
+
+// TestCLI_FlagValueHelpers pins the pure create-flag renderers: cpusFlagValue
+// (NanoCPUs -> fractional cores), memoryFlagValue (bytes -> K/M/G/T/P suffix,
+// including the largest-clean-unit and the raw-byte fallback) and hasCapDropAll.
+func TestCLI_FlagValueHelpers(t *testing.T) {
+	if got := cpusFlagValue(1_000_000_000); got != "1" {
+		t.Fatalf("cpusFlagValue(1e9) = %q, want 1", got)
+	}
+	if got := cpusFlagValue(500_000_000); got != "0.5" {
+		t.Fatalf("cpusFlagValue(500e6) = %q, want 0.5", got)
+	}
+
+	cases := []struct {
+		mem  int64
+		want string
+	}{
+		{512 << 20, "512M"},
+		{1 << 30, "1G"},
+		{2 << 40, "2T"},
+		{1 << 50, "1P"},
+		{4 << 10, "4K"},
+		{1500, "1500"}, // no clean unit -> raw bytes
+	}
+	for _, c := range cases {
+		if got := memoryFlagValue(c.mem); got != c.want {
+			t.Fatalf("memoryFlagValue(%d) = %q, want %q", c.mem, got, c.want)
+		}
+	}
+
+	if !hasCapDropAll([]string{"ALL"}) {
+		t.Fatal("hasCapDropAll([ALL]) = false, want true")
+	}
+	if hasCapDropAll([]string{"SYS_ADMIN"}) {
+		t.Fatal("hasCapDropAll([SYS_ADMIN]) = true, want false")
+	}
+	if hasCapDropAll(nil) {
+		t.Fatal("hasCapDropAll(nil) = true, want false")
 	}
 }
 
@@ -322,11 +467,11 @@ func TestCLI_Exec_NoInlineEnv(t *testing.T) {
 
 // TestCLI_Exec_EnvFileBeforeArgvTail closes the exec-path env-file behavioral
 // gap: on `container exec`, when the request carries env, the CLI MUST emit
-// `--env-file <tmpfs>` on the exec argv, placed BEFORE the req.Argv tail (so the
-// tail, e.g. `bash -c printenv SECRET`, stays the trailing argv array — S11),
-// and MUST keep the env on a 0600 tmpfs file (S02) with no inline `--env` and no
-// secret VALUE in any argv element. A mutation that drops the exec env-file
-// (or inlines the env) fails here.
+// `--env-file <tmpfs>` on the exec argv, placed BEFORE the positional container
+// id and the req.Argv tail (so the tail, e.g. `bash -c printenv SECRET`, stays
+// the trailing argv array — S11), and MUST keep the env on a 0600 tmpfs file
+// (S02) with no inline `--env` and no secret VALUE in any argv element. A
+// mutation that drops the exec env-file (or inlines the env) fails here.
 func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
 	r := newFakeCLIRunner()
 	c := newCLIUnderTest(t, r)
@@ -341,12 +486,8 @@ func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
 	}
 	argv := r.starts[0].Argv
 
-	// Shape: [<binary> exec <id> [--env-file <tmpfs>] <req.Argv...>].
-	if len(argv) < 4 || argv[0] != resolveContainerBin() || argv[1] != "exec" {
-		t.Fatalf("argv = %q, want [<container binary> exec <id> ...]", argv)
-	}
-	if argv[2] != "raw456" {
-		t.Fatalf("argv[2] = %q, want the slug-stripped id raw456", argv[2])
+	if len(argv) < 3 || argv[0] != resolveContainerBin() || argv[1] != "exec" {
+		t.Fatalf("argv = %q, want [<container binary> exec ...]", argv)
 	}
 
 	// The req.Argv tail is preserved verbatim as the trailing argv array (S11).
@@ -356,36 +497,26 @@ func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
 		t.Fatalf("exec argv tail = %q, want %q (req.Argv passed as array, S11)", gotTail, wantTail)
 	}
 
-	// --env-file must be emitted (env is present) and must PRECEDE the tail.
+	// --env-file must precede the positional container id (flag parser stops at
+	// the first non-flag arg); the id is the element immediately before the tail.
 	envFile := envFileFromArgv(argv)
 	if envFile == "" {
 		t.Fatalf("argv = %q, want an --env-file on the exec path when env is present", argv)
 	}
-	if strings.Index(strings.Join(argv, "\x00"), "--env-file") > strings.Index(strings.Join(argv, "\x00"), wantTail[0]) {
-		t.Fatalf("argv = %q, --env-file must precede the req.Argv tail", argv)
+	idIdx := len(argv) - len(wantTail) - 1
+	if idIdx < 0 || argv[idIdx] != "raw456" {
+		t.Fatalf("argv = %q, want the stripped id raw456 immediately before the tail", argv)
+	}
+	if envIdx := slices.Index(argv, "--env-file"); envIdx == -1 || envIdx > idIdx {
+		t.Fatalf("argv = %q, --env-file must precede the container id", argv)
 	}
 
-	// The env-file lives under the injected tmpfs envDir, is 0600 and carries
-	// the env as KEY=VALUE.
+	// The env-file lives under the injected tmpfs envDir (the 0600 + KEY=VALUE
+	// content checks are covered by TestCLI_Create_NoInlineEnvPinsS02).
 	if filepath.Dir(envFile) != c.envDir {
 		t.Fatalf("env-file dir = %q, want %q (tmpfs)", filepath.Dir(envFile), c.envDir)
 	}
-	fi, err := os.Stat(envFile)
-	if err != nil {
-		t.Fatalf("env-file %q not written: %v", envFile, err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("env-file mode = %v, want 0600", fi.Mode().Perm())
-	}
-	data, err := os.ReadFile(envFile)
-	if err != nil {
-		t.Fatalf("read env-file: %v", err)
-	}
-	if !strings.Contains(string(data), "SECRET="+secret) {
-		t.Fatalf("env-file contents = %q, want SECRET=%s", data, secret)
-	}
 
-	// No inline --env / --env= and no secret VALUE in any argv element (S02).
 	if containsToken(argv, "--env") || containsPrefix(argv, "--env=") {
 		t.Fatalf("argv = %q, must not contain an inline --env (S02)", argv)
 	}

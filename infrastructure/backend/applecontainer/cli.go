@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/teran/mcp-sandbox/domain/sandbox/exec"
@@ -94,23 +95,139 @@ func sortedKeys(env map[string]string) []string {
 	return keys
 }
 
+// mountFlag renders a Mount as the `container create --mount` value. The Apple
+// `container` CLI expects the key=value form (type=<>,source=<>,target=<>,
+// readonly) — not the docker `source:target` shorthand. Only bind mounts are
+// emitted; ReadOnly appends the `readonly` keyword (rw otherwise).
+func mountFlag(m spec.Mount) string {
+	flag := "type=bind,source=" + m.Source + ",target=" + m.Target
+	if m.ReadOnly {
+		flag += ",readonly"
+	}
+
+	return flag
+}
+
+// cpusFlagValue renders Isolation.NanoCPUs (nanoseconds of CPU quota) as the
+// `container create --cpus` value in whole/fractional cores (e.g. 1e9 -> "1",
+// 500_000_000 -> "0.5"). It mirrors the docker cgroup mapping (SPEC §7.11).
+func cpusFlagValue(nano int64) string {
+	return strconv.FormatFloat(float64(nano)/float64(nanoCPUsPerCore), 'f', -1, 64)
+}
+
+// memoryFlagValue renders Isolation.Memory (bytes) as the `container create
+// --memory` value using the CLI's K/M/G/T/P suffix (e.g. 536870912 -> "512M"),
+// mirroring how docker maps the cgroup memory byte count. It picks the largest
+// unit that divides the byte count cleanly, falling back to raw bytes below 1K.
+func memoryFlagValue(mem int64) string {
+	units := []struct {
+		bytes  int64
+		suffix string
+	}{
+		{1 << 50, "P"},
+		{1 << 40, "T"},
+		{1 << 30, "G"},
+		{1 << 20, "M"},
+		{1 << 10, "K"},
+	}
+	for _, u := range units {
+		if mem >= u.bytes && mem%u.bytes == 0 {
+			return strconv.FormatInt(mem/u.bytes, 10) + u.suffix
+		}
+	}
+
+	return strconv.FormatInt(mem, 10)
+}
+
+// hasCapDropAll reports whether iso.CapDrop drops every capability (spec.Validate
+// enforces this server-side); used to decide whether to emit `--cap-drop ALL`.
+func hasCapDropAll(caps []string) bool {
+	for _, c := range caps {
+		if strings.EqualFold(c, "ALL") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// tmpfsWorkdirPath is the writable tmpfs mount emitted when
+// Isolation.TmpfsWorkdir is set. With a read-only rootfs the sandbox needs a
+// writable location to compile/run (the AGENTS.md platform note); /tmp is the
+// conventional writable tmpfs, matching the docker backend's tmpfsTmpDir.
+const tmpfsWorkdirPath = "/tmp"
+
+// createFlags appends the resource/user/management `container create` options
+// that the profile/spec actually provides a value for. It mirrors how the docker
+// backend maps the immutable Isolation and the profile-owned fields onto the
+// runtime, emitting only flags whose values are set/non-default. The forced
+// hardening flags that ARE expressible via the CLI (--read-only, --cap-drop ALL,
+// --rm, non-root --uid/--gid, --tmpfs, --cpus, --memory) are emitted here and
+// therefore claimed applied; the one hardening knob with no CLI option
+// (no-new-privileges) stays in the spec's REDUCED-POSTURE marker (driver.go).
+func createFlags(s spec.SandboxSpec, argv []string) []string {
+	iso := s.Isolation
+
+	if iso.NanoCPUs > 0 {
+		argv = append(argv, "--cpus", cpusFlagValue(iso.NanoCPUs))
+	}
+	if iso.Memory > 0 {
+		argv = append(argv, "--memory", memoryFlagValue(iso.Memory))
+	}
+	if iso.User.UID != 0 {
+		argv = append(argv, "--uid", strconv.FormatUint(uint64(iso.User.UID), 10))
+	}
+	if iso.User.GID != 0 {
+		argv = append(argv, "--gid", strconv.FormatUint(uint64(iso.User.GID), 10))
+	}
+	if iso.ReadOnlyRootfs {
+		argv = append(argv, "--read-only")
+	}
+	if hasCapDropAll(iso.CapDrop) {
+		argv = append(argv, "--cap-drop", "ALL")
+	}
+	if iso.TmpfsWorkdir {
+		argv = append(argv, "--tmpfs", tmpfsWorkdirPath)
+	}
+	if iso.AutoRemove {
+		argv = append(argv, "--rm")
+	}
+	if s.WorkingDir != "" {
+		argv = append(argv, "--workdir", s.WorkingDir)
+	}
+	if iso.NetworkMode != "" {
+		argv = append(argv, "--network", string(iso.NetworkMode))
+	}
+
+	return argv
+}
+
 // ---------------------------------------------------------------------------
 // containerAPI
 // ---------------------------------------------------------------------------
 
-// Create builds `container create --image <image> [--env-file <tmpfs>] [--mount
-// <source>:<target> ...] sleep 2147483647`, reads the container id from stdout,
-// then runs `container start <id>` so the created container is left RUNNING and
-// addressable by the returned id for subsequent `container exec` / `container
-// stop` / `container rm`.
+// Create builds `container create [--env-file <tmpfs>] [--mount
+// type=bind,source=<s>,target=<t>[,readonly] ...] [--cpus] [--memory]
+// [--uid] [--gid] [--read-only] [--cap-drop ALL] [--tmpfs /tmp] [--rm]
+// [--workdir] [--network] <image> sleep 2147483647`, reads the container id from
+// stdout, then runs `container start <id>` so the created container is left
+// RUNNING and addressable by the returned id for subsequent `container exec` /
+// `container stop` / `container rm`.
 //
-// The explicit `start` step is required by the CLI semantics: `container create`
+// The image is a POSITIONAL argument (`container create <image> ...`) — the
+// Apple `container` CLI has no `--image` option; passing `--image` fails with
+// rc=64 ("Unknown option '--image'") and leaves no container behind. The
+// explicit `start` step is required by the CLI semantics: `container create`
 // alone leaves the container STOPPED (SPEC §7.12), and `container exec <id>`
 // reports the container as "not found" unless it is running. The BSD-portable
 // keep-alive (`sleep 2147483647`) is the container's init process so that once
-// started it does not immediately exit and drop back to stopped.
+// started it does not immediately exit and drop back to stopped. It is passed
+// as TRAILING ARGS (the container's command/arguments), which is the right
+// keep-alive for the node/linux base image (no ENTRYPOINT that overrides it);
+// if a future image carried a conflicting ENTRYPOINT the alternative would be
+// `--entrypoint /bin/sh ... -c 'sleep infinity'`.
 func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error) {
-	argv := []string{resolveContainerBin(), "create", "--image", s.Image}
+	argv := []string{resolveContainerBin(), "create"}
 
 	envFile, err := c.writeEnvFile(s.Env, s.Secrets)
 	if err != nil {
@@ -120,8 +237,15 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 		argv = append(argv, "--env-file", envFile)
 	}
 	for _, m := range s.Mounts {
-		argv = append(argv, "--mount", m.Source+":"+m.Target)
+		argv = append(argv, "--mount", mountFlag(m))
 	}
+	// Resource/user/management options (only those with a set/non-default value),
+	// emitted BEFORE the positional image.
+	argv = createFlags(s, argv)
+	// The image is positional (no --image); the keep-alive init process is the
+	// trailing argv array (S11), so `container start <id>` leaves a running,
+	// addressable container.
+	argv = append(argv, s.Image)
 	// Keep-alive init process (trailing argv array, S11) so the container stays
 	// running after `start` and is addressable by `container exec`.
 	argv = append(argv, keepAliveArgv...)
@@ -155,11 +279,13 @@ func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 	return nil
 }
 
-// Exec builds `container exec <id> [--env-file <tmpfs>] <req.Argv...>`, appending
+// Exec builds `container exec [--env-file <tmpfs>] <id> <req.Argv...>`, appending
 // req.Argv verbatim as an array (S11) and mapping the child's result onto
-// exec.Result.
+// exec.Result. The `--env-file` option must PRECEDE the positional container id
+// (the CLI's flag parser stops at the first non-flag argument), so the exec
+// argv is `exec [--env-file <f>] <id> <argv...>`.
 func (c *cliAPI) Exec(ctx context.Context, id string, req exec.Request) (*exec.Result, error) {
-	argv := []string{resolveContainerBin(), "exec", stripSlug(id)}
+	argv := []string{resolveContainerBin(), "exec"}
 
 	envFile, err := c.writeEnvFile(req.Env, nil)
 	if err != nil {
@@ -168,6 +294,7 @@ func (c *cliAPI) Exec(ctx context.Context, id string, req exec.Request) (*exec.R
 	if envFile != "" {
 		argv = append(argv, "--env-file", envFile)
 	}
+	argv = append(argv, stripSlug(id))
 	argv = append(argv, req.Argv...)
 
 	res, err := c.run(ctx, argv)
