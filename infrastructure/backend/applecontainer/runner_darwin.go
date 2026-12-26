@@ -100,8 +100,7 @@ func (p *osProcess) Wait(ctx context.Context) (*Result, error) {
 			if err == nil {
 				p.result = &Result{ExitCode: 0, Stdout: p.stdout.Bytes(), Stderr: p.stderr.Bytes()}
 			} else {
-				var ee *exec.ExitError
-				if errors.As(err, &ee) {
+				if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 					if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
 						p.result = &Result{
 							ExitCode: ws.ExitStatus(),

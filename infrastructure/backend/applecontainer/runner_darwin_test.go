@@ -233,7 +233,11 @@ func TestRealRunnerStart_MissingBinary(t *testing.T) {
 func TestRealRunnerStart_DrainsLargeOutput(t *testing.T) {
 	r := realRunner{}
 	p, err := r.Start(context.Background(), ProcessSpec{
-		Argv: []string{"/bin/sh", "-c", `i=0; while [ $i -lt 2000 ]; do echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; i=$((i+1)); done`},
+		Argv: []string{
+			"/bin/sh", "-c",
+			`i=0; while [ $i -lt 2000 ]; do echo "0123456789abcdef0123456789abcdef` +
+				`0123456789abcdef0123456789abcdef"; i=$((i+1)); done`,
+		},
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
