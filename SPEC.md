@@ -1193,6 +1193,7 @@ itself can **never** be weakened (by profile or caller).
 | **gVisor / runsc**                           | **Target state** for kernel-escape containment (**T1 kernel-escape**).                                                                                                                                |
 | Rootless Docker                              | Roadmap (reduces the §7.6 socket risk).                                                                                                                                                               |
 | **Darwin backend (`sandbox-exec`/Seatbelt)** | **Experimental (implemented — portable core wired + darwin `log stream` tailer; darwin e2e run via `make e2e` on macOS)** — **policy-based containment, NOT a kernel-escape equivalent** (see §7.12). |
+| **Apple container driver (`applecontainer`)** | **Implemented (in-process third backend, opt-in)** — full Linux VM via Apple's `container` runtime (Virtualization.framework, macOS 26+ on Apple Silicon); **strictly opt-in**, never auto-selected (see §7.15). |
 | Backend abstraction                          | Ready — a future `gvisor`/`apple` backend implements the same `Backend` roles.                                                                                                                        |
 
 ### 7.8 Session identifiers & ownership
@@ -2195,6 +2196,161 @@ envelope the **only** accepted profile form and **removing** legacy
 These remain open because they are implementation-stage details deferred by the
 settled roadmap (§6.11); none changes the driver contract itself. Items 1–2 are
 Phase-2; item 3 concerns only external (non-built-in) plugins.
+
+### 7.15 Apple container driver (`applecontainer`)
+
+The **`applecontainer`** driver is the **third** in-process backend, sitting
+alongside the Docker MVP (§1) and the macOS Seatbelt driver (§7.12). Where the
+Seatbelt driver is a *policy* sandbox — it confines a host process with an SBPL
+profile — `applecontainer` flips the model entirely: **each sandbox is a
+full Linux VM**, launched through Apple's `container` runtime
+(Virtualization.framework, macOS 26+ on Apple Silicon). That is a kata-style
+boundary: a real guest kernel behind a real VM boundary, not a filter applied
+to a process running on the shared host kernel. On the **mechanism plane** it is
+therefore *strictly stronger* than Seatbelt — there is no shared kernel to
+escape, no `(deny default)` profile to get subtly wrong. The honest caveat is
+that it is **not** the same mechanism as Docker either: the isolation guarantees
+do not map one-to-one onto the closed enum of §6.11, and the driver is explicit
+about where it falls short rather than presenting the VM as equivalent to a
+fully-hardened container.
+
+It registers exactly like its siblings — `driver.Register` + `backend.Register`,
+blank-imported in `cmd/mcp-sandbox/main.go` — with a Go constant
+`spec.DriverApplecontainer`, name `applecontainer`, the profile-schema group
+`applecontainer.profiles.sandbox.teran.dev/v1`, and the slug `applecontainer`
+(so session ids read `applecontainer:<internalID>`, §7.8). It declares
+**Priority 20** and is **not auto-selected**: unlike Seatbelt it is never picked
+by default on macOS. It is strictly **opt-in**, through an explicit
+`driver: applecontainer` or an `applecontainer`-group `apiVersion` in the
+profile. The reasoning is one of trust and blast radius — a Linux VM is heavier
+and costlier to spin up than a Seatbelt child, and the operator should choose
+it deliberately. Seatbelt therefore remains the safe, cheap macOS default; the
+VM driver is the "I want a real kernel boundary on macOS" choice. As with every
+backend, `Available()` is evaluated **lazily** at `sandbox_create` (A02/N35):
+`runtime.GOOS == "darwin"`, `runtime.GOARCH == "arm64"`, **non-root**, and a
+`container` CLI present at **either** candidate path — `/usr/local/bin/container`
+(the signed-installer pkg) or `/opt/homebrew/bin/container` (Homebrew on Apple
+Silicon); the driver is selectable when **either** exists.
+
+The CLI path is **operator-overridable at the server level**: `APPLE_CONTAINER_CLI`
+is a server-level config override (the `application/config` → `backend.Config`
+chain, exactly like `DOCKER_HOST`). Empty (the default) means **auto-detect**
+from the candidate list above; when set, it is the exact absolute path the driver
+invokes as `argv[0]`. Like the rest of §7.15 this is **settled design** — the
+driver core is implemented, but if the env var is not yet wired into
+`backend.Config`, treat it as the designed mechanism rather than live behavior.
+
+The server **never starts the Apple container runtime** — no `container system
+start`, no apiserver management, anywhere in the driver. Apiserver readiness
+(e.g. `container system status` → "apiserver is not running") is the
+**operator's** responsibility, exactly like ensuring the Docker daemon
+(`dockerd`) is running before using the docker backend (§7.9). Consequently
+`Available()` is intentionally **local and cheap** — platform + binary presence
++ non-root — and does **not** probe apiserver readiness (a deliberate divergence
+from the docker backend's connectivity ping, to avoid selection flapping on
+transient runtime state). When the runtime is down, `Create`/`Exec` **fail
+closed** at the operation boundary with an error; the server never attempts to
+start it.
+
+The implementation follows the same **external-process seam** the Seatbelt
+driver already proved out (§7.12): the backend drives the Apple-shipped
+`/usr/local/bin/container` CLI via `os/exec` behind a `darwin`-tagged runner,
+reusing the identical portable-core / platform-runner split so the logic is
+verifiable on any GOOS while the real `os/exec` wrapper lives behind the build
+tag. This is a deliberate choice of **reliability**: the CLI is Apple's own
+versioned, human-facing interface, and driving it through `os/exec` isolates the
+server from the wire format — the same reasoning that already led the Seatbelt
+driver to spawn `/usr/bin/sandbox-exec` rather than bind its private API. An
+in-process pure-Go XPC binding (`jen20/go-container`) is kept only as an
+**optional future option**, if the CLI ever proves insufficient — it is not
+committed and not part of the MVP. Its known weakness is noted in §7.13: the
+XPC wire protocol is reverse-engineered (not an Apple-supported API), so the CLI
+path is preferred for its stability.
+
+The profile mirrors the **docker driver schema** — the `applecontainer` builder
+decodes the driver-owned `spec:` blob (under its own `apiVersion` group, §7.11)
+into the same shape: a **required `image`**, `env`, `mounts` (every `source`
+gated by `ALLOW_DIRS`, S04), a nested `cgroups:` block, `network.mode`
+(default `none`), `publish`, a **non-root `user`**, `tmpfs`, `workdir`, and
+`init`:
+
+```yaml
+apiVersion: applecontainer.profiles.sandbox.teran.dev/v1
+name: default
+description: macOS Linux-VM profile
+spec:
+  image: ghcr.io/teran/apple-container@sha256:…   # required; digest-pinned (§7.9)
+  network:
+    mode: none                                    # default; host is operator opt-in
+  cgroups:
+    cpu_cores: 2
+    memory_gb: 4
+  user:
+    uid: 1000
+    gid: 1000
+  mounts:
+    - source: /data
+      target: /data
+      read_only: true
+  cwd:
+    mode: rw
+  shell: bash
+```
+
+Reusing the docker schema is deliberate: an operator who already writes docker
+profiles understands an `applecontainer` profile at a glance, and the two
+drivers stay drop-in interchangeable on paper. The one deliberate difference is
+the **image** — here it is not merely *recommended* to be digest-pinned, it is
+**required** (§7.9, the stricter stance): a VM image is effectively a small
+operating system booted with host privileges, so pulling it by mutable tag is
+not acceptable.
+
+**Security is where this driver earns its honest marker.** `EnforceHardening`
+(§6.11) runs first in `Service.Create`, re-asserting the immutable `Isolation`
+block and gating mounts by `ALLOW_DIRS` — but here the core can only guarantee
+that the *spec carries the flags*, not that the *VM applies them*. The
+VM-mechanism-plane reality is that a guest kernel does not have container-style
+`cap-drop`, `cgroup-quotas`, `no-new-privileges`, or tmpfs semantics the way a
+Docker container does. The driver surfaces exactly that via the §6.11
+**REDUCED-POSTURE** mechanism: a general `ReducedPosture []string` field on
+`spec.SandboxSpec` carries the honest marker — `cap-drop`, `cgroup-quotas`,
+`no-new-privileges`, and `tmpfs` are declared **REDUCED** and surfaced in tool
+output, **never** presented as full isolation. The guarantees the VM genuinely
+enforces — `readonly-rootfs`, **non-root**, `network-isolation`, and
+`autoremove` — are re-asserted through `EnforceHardening` and claimed plainly.
+The contract for the backend is to **map-or-downgrade honestly**: where the VM
+can honor an isolation flag it does; where it cannot, it is downgraded into
+`ReducedPosture` rather than silently dropped or falsely claimed.
+
+Secrets follow the established rules: env is delivered as a **tmpfs `0600`
+env-file** — never inline `--env` flags, because `sandbox_exec`'s access-log
+records argv unredacted and an inline env var would leak (§7.3). The
+`container` subprocess is invoked with an **argv array** through `os/exec` —
+no shell-string concatenation (S11). `network.mode` defaults to `none`; `host`
+is operator opt-in only; the driver **never** uses `container machine` — the
+attacker-visible VM shell stays out of the privileged machine-management mode.
+Two honest gaps round out the posture. First, the **Phase-1 EUID boundary is
+weaker** than the Seatbelt self-sandbox model: driving the CLI means the
+`container` process runs at an elevated boundary that a future XPC path
+(through the apiserver EUID) is specifically designed to replace. Second — and
+this is the reason for the external-process model — the CLI is a means to an
+end, not the security target. The threat-model language of §7.13 applies: the
+VM is a real kernel boundary but with its own attack surface (the guest kernel,
+the Virtualization.framework surface, the host-side `container` process), and it
+is documented as such rather than being presented as either a policy sandbox
+*or* a fully-hardened container.
+
+**Testing mirrors the darwin backend's proven split.** The portable core runs
+on **any** GOOS against a fake runner plus a fake `containerAPI` (the same
+injectable seam a future XPC path would use), keeping the `os/exec`/XPC boundary
+out of unit tests and holding the ≥95% coverage and gremlins 80/80 gates
+honestly. The real `/usr/local/bin/container` path is exercised by
+`darwin`-tagged tests, and a `//go:build e2e && darwin` smoke suite runs under
+the generic **`make e2e`** on a macOS CI job (§11), `t.Skipf`-ing gracefully
+where a live VM cannot be spawned. Everything above the runtime — profile
+decoding, hardening, REDUCED-POSTURE projection, slug routing, redaction — is
+portable and fully covered in CI on any platform, leaving only the genuine VM
+lifecycle for real-macOS verification.
 
 ---
 

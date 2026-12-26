@@ -97,6 +97,13 @@ linters:
         # deliberately interfaces, so they are allowlisted like role.Backend.
         - ^github\.com/teran/mcp-sandbox/infrastructure/backend/darwin\.Process$
         - ^github\.com/teran/mcp-sandbox/infrastructure/backend/darwin\.runner$
+        # The applecontainer backend uses the identical package-local boundary
+        # seam as darwin: the runner returns a Process, and newRunner returns a
+        # runner. Both are the backend's test seam (fakeRunner substitutes for
+        # the /usr/local/bin/container CLI / os/exec) and are deliberately
+        # interfaces, so they are allowlisted like the darwin ones above.
+        - ^github\.com/teran/mcp-sandbox/infrastructure/backend/applecontainer\.Process$
+        - ^github\.com/teran/mcp-sandbox/infrastructure/backend/applecontainer\.runner$
     nakedret:
       max-func-lines: 30
     lll:
