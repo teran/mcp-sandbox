@@ -451,3 +451,27 @@ func TestFactoryNew_ConstructsBackend(t *testing.T) {
 		t.Fatalf("factory-built backend Name() = %q, want applecontainer", b.Name())
 	}
 }
+
+// TestFactoryNew_ThreadsAppleContainerCLI pins that the factory wires the
+// server-level APPLE_CONTAINER_CLI override (SPEC §7.15) from backend.Config
+// into the constructed CLI seam: New(cfg) builds a backend whose cliAPI.bin
+// equals the configured path, so Create/Exec/Destroy invoke it as argv[0]
+// (auto-detect is only the fallback when the override is empty). A mutation
+// that drops the config threading (ignoring cfg.AppleContainerCLI) fails here.
+func TestFactoryNew_ThreadsAppleContainerCLI(t *testing.T) {
+	b, err := factory().New(backend.Config{AppleContainerCLI: "/custom/bin/container"})
+	if err != nil {
+		t.Fatalf("factory().New: %v", err)
+	}
+	bb, ok := b.(*Backend)
+	if !ok {
+		t.Fatalf("factory-built backend is %T, want *Backend", b)
+	}
+	api, ok := bb.api.(*cliAPI)
+	if !ok {
+		t.Fatalf("factory-built backend api is %T, want *cliAPI", bb.api)
+	}
+	if api.bin != "/custom/bin/container" {
+		t.Fatalf("cliAPI.bin = %q, want the configured APPLE_CONTAINER_CLI override", api.bin)
+	}
+}

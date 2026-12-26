@@ -303,7 +303,9 @@ func platformAvailable() bool {
 // factory returns the backend.Factory for the applecontainer backend.
 // Available uses the real platform predicate; New constructs a backend over the
 // CLI seam (newCLIAPI) driven by the platform runner (newRunner,
-// build-tag-selected), writing tmpfs env-files under os.TempDir().
+// build-tag-selected), writing tmpfs env-files under os.TempDir(). The CLI
+// binary the seam invokes as argv[0] is the server-level APPLE_CONTAINER_CLI
+// override when set, else the auto-detected candidate path (SPEC §7.15).
 func factory() backend.Factory {
 	return backend.Factory{
 		Name:         name,
@@ -311,8 +313,13 @@ func factory() backend.Factory {
 		Driver:       spec.DriverApplecontainer,
 		Capabilities: role.CapabilitySet{Lifecycle: true, Executable: true, Introspectable: false},
 		Available:    platformAvailable,
-		New: func(_ backend.Config) (role.Backend, error) {
-			return New(newCLIAPI(newRunner(), os.TempDir())), nil
+		New: func(cfg backend.Config) (role.Backend, error) {
+			bin := cfg.AppleContainerCLI
+			if bin == "" {
+				bin = resolveContainerBin()
+			}
+
+			return New(newCLIAPI(newRunner(), os.TempDir(), bin)), nil
 		},
 	}
 }

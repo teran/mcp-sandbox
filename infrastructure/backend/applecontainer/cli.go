@@ -29,6 +29,11 @@ import (
 type cliAPI struct {
 	runner runner
 	envDir string
+	// bin is the resolved `container` CLI path used as argv[0] for every
+	// invocation. It is fixed at construction: either the operator-configured
+	// APPLE_CONTAINER_CLI override (SPEC §7.15) or the auto-detected candidate
+	// path (see the factory in backend.go).
+	bin string
 }
 
 // envFileMode is the 0600 permission of the tmpfs env-file that carries
@@ -44,9 +49,9 @@ const envFileMode os.FileMode = 0o600
 var keepAliveArgv = []string{"sleep", "2147483647"}
 
 // newCLIAPI returns a cliAPI over the given runner, writing tmpfs env-files
-// under envDir.
-func newCLIAPI(r runner, envDir string) *cliAPI {
-	return &cliAPI{runner: r, envDir: envDir}
+// under envDir and invoking the `container` CLI at bin (argv[0]).
+func newCLIAPI(r runner, envDir string, bin string) *cliAPI {
+	return &cliAPI{runner: r, envDir: envDir, bin: bin}
 }
 
 // run drives one `container <sub> ...` invocation and waits for its result.
@@ -306,7 +311,7 @@ func networkFlag(mode spec.NetworkMode) (value string, emit bool, err error) {
 // if a future image carried a conflicting ENTRYPOINT the alternative would be
 // `--entrypoint /bin/sh ... -c 'sleep infinity'`.
 func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error) {
-	argv := []string{resolveContainerBin(), "create"}
+	argv := []string{c.bin, "create"}
 
 	envFile, err := c.writeEnvFile(s.Env, s.Secrets, s.ClientSessionID)
 	if err != nil {
@@ -341,7 +346,7 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 
 	// `container create` leaves the container stopped; boot it (detached) so the
 	// returned id is a running container that Exec/Destroy can address.
-	if _, err := c.runOk(ctx, []string{resolveContainerBin(), "start", id}, "create: start"); err != nil {
+	if _, err := c.runOk(ctx, []string{c.bin, "start", id}, "create: start"); err != nil {
 		return "", err
 	}
 
@@ -362,7 +367,7 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 // slug-stripped (a bare id passes through unchanged).
 func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 	target := stripSlug(id)
-	argv := []string{resolveContainerBin(), "rm", "--force", target}
+	argv := []string{c.bin, "rm", "--force", target}
 
 	res, err := c.run(ctx, argv)
 	if err != nil {
@@ -396,7 +401,7 @@ func isNotFound(stderr string) bool {
 // (the CLI's flag parser stops at the first non-flag argument), so the exec
 // argv is `exec [--env-file <f>] <id> <argv...>`.
 func (c *cliAPI) Exec(ctx context.Context, id string, req exec.Request) (*exec.Result, error) {
-	argv := []string{resolveContainerBin(), "exec"}
+	argv := []string{c.bin, "exec"}
 
 	envFile, err := c.writeEnvFile(req.Env, nil, stripSlug(id))
 	if err != nil {

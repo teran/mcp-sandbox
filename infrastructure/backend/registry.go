@@ -29,6 +29,11 @@ type Config struct {
 	// registry auth ($DOCKER_CONFIG). Empty means the docker backend defaults
 	// to ~/.docker.
 	DockerConfig string
+	// AppleContainerCLI is the server-level override for the `container` CLI
+	// path the applecontainer driver invokes as argv[0] (SPEC §7.15), threaded
+	// from application/config. Empty (the default) means the applecontainer
+	// backend auto-detects from its candidate paths.
+	AppleContainerCLI string
 	// AllowDirs are the only host directories reachable by the sandbox
 	// (S04), already canonicalized with EvalSymlinks by config.Validate.
 	AllowDirs []string

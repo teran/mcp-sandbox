@@ -33,6 +33,7 @@ func restoreEnv(key, value string, had bool) {
 func TestLoad_DefaultsAndOverrides(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///tmp/test.sock")
 	t.Setenv("DOCKER_CONFIG", "/etc/docker")
+	t.Setenv("APPLE_CONTAINER_CLI", "/custom/bin/container")
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("LOG_FORMAT", "json")
 	t.Setenv("SANDBOX_IDLE_TIMEOUT", "1h")
@@ -48,6 +49,9 @@ func TestLoad_DefaultsAndOverrides(t *testing.T) {
 	if c.DockerConfig != "/etc/docker" {
 		t.Fatalf("DockerConfig = %q, want /etc/docker", c.DockerConfig)
 	}
+	if c.AppleContainerCLI != "/custom/bin/container" {
+		t.Fatalf("AppleContainerCLI = %q, want /custom/bin/container", c.AppleContainerCLI)
+	}
 	if c.LogLevel != "debug" || c.LogFormat != "json" {
 		t.Fatalf("log settings wrong: %+v", c)
 	}
@@ -59,10 +63,25 @@ func TestLoad_DefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+// TestLoad_AppleContainerCLI pins that the server-level APPLE_CONTAINER_CLI
+// override (SPEC §7.15) loads into Config.AppleContainerCLI — the exact path
+// the applecontainer driver invokes as argv[0], mirroring DOCKER_HOST. A
+// mutation that drops the field (or the envconfig tag) fails to compile here.
+func TestLoad_AppleContainerCLI(t *testing.T) {
+	t.Setenv("APPLE_CONTAINER_CLI", "/opt/bin/container")
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.AppleContainerCLI != "/opt/bin/container" {
+		t.Fatalf("AppleContainerCLI = %q, want /opt/bin/container", c.AppleContainerCLI)
+	}
+}
+
 func TestLoad_Defaults(t *testing.T) {
 	// Truly unset these vars (not empty — envconfig rejects "" for time.Duration)
 	// so envconfig defaults are exercised. restoreEnv re-applies the prior state.
-	unsetEnv(t, "DOCKER_HOST", "DOCKER_CONFIG", "LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR")
+	unsetEnv(t, "DOCKER_HOST", "DOCKER_CONFIG", "APPLE_CONTAINER_CLI", "LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR")
 
 	c, err := Load()
 	if err != nil {
@@ -73,6 +92,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if c.DockerConfig != "" {
 		t.Fatalf("DockerConfig default = %q, want empty", c.DockerConfig)
+	}
+	if c.AppleContainerCLI != "" {
+		t.Fatalf("AppleContainerCLI default = %q, want empty (auto-detect)", c.AppleContainerCLI)
 	}
 	if c.LogLevel != "" {
 		t.Fatalf("LogLevel default = %q", c.LogLevel)

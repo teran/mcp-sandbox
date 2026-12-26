@@ -29,7 +29,12 @@ type Config struct {
 	// DockerConfig is the operator's Docker client config directory used for
 	// registry auth ($DOCKER_CONFIG, the same source `docker pull` uses). Empty
 	// means the docker backend defaults to ~/.docker.
-	DockerConfig       string        `envconfig:"DOCKER_CONFIG"`
+	DockerConfig string `envconfig:"DOCKER_CONFIG"`
+	// AppleContainerCLI is the server-level override for the `container` CLI
+	// path the applecontainer driver invokes as argv[0] (SPEC §7.15), exactly
+	// like DOCKER_HOST. Empty (the default) means auto-detect from the
+	// candidate paths; when set it is the exact absolute path used verbatim.
+	AppleContainerCLI  string        `envconfig:"APPLE_CONTAINER_CLI"`
 	LogLevel           string        `envconfig:"LOG_LEVEL"`
 	LogFilename        string        `envconfig:"LOG_FILENAME"`
 	LogFormat          string        `envconfig:"LOG_FORMAT" default:"text"`

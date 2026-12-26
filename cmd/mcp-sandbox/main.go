@@ -126,10 +126,11 @@ var newStdioTransport = func() mcp.Transport { return &mcp.StdioTransport{} }
 // and errors surface lazily on the first profile tool call.
 var newService = func(cfg *config.Config, _ *logging.Logger) *mcpserver.Service {
 	svc := mcpserver.NewService(backend.Default, backend.Config{
-		DockerHost:    cfg.DockerHost,
-		DockerConfig:  cfg.DockerConfig,
-		AllowDirs:     cfg.AllowDirs,
-		AllowSymlinks: cfg.AllowSymlinks,
+		DockerHost:        cfg.DockerHost,
+		DockerConfig:      cfg.DockerConfig,
+		AppleContainerCLI: cfg.AppleContainerCLI,
+		AllowDirs:         cfg.AllowDirs,
+		AllowSymlinks:     cfg.AllowSymlinks,
 	})
 	svc.SetProfileStore(applicationprofile.New(cfg.SandboxProfilesDir))
 

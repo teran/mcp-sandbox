@@ -93,11 +93,42 @@ func (f *fakeCLIRunner) recordedArgvs() [][]string {
 }
 
 // newCLIUnderTest builds a cliAPI over the fake runner with a per-test temp
-// dir as the tmpfs env-file root.
+// dir as the tmpfs env-file root, driving the auto-detected `container` bin so
+// the existing argv[0]==resolveContainerBin() assertions hold.
 func newCLIUnderTest(t *testing.T, r *fakeCLIRunner) *cliAPI {
 	t.Helper()
 
-	return newCLIAPI(r, t.TempDir())
+	return newCLIAPI(r, t.TempDir(), resolveContainerBin())
+}
+
+// TestCLI_ContainerBinOverride pins that the cliAPI invokes the configured
+// `container` binary as argv[0] when an override is provided (SPEC §7.15): the
+// operator-supplied APPLE_CONTAINER_CLI path is used verbatim, replacing
+// auto-detection. A mutation that ignores the injected bin (falling back to
+// resolveContainerBin) fails here.
+func TestCLI_ContainerBinOverride(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIAPI(r, t.TempDir(), "/custom/bin/container")
+
+	if _, err := c.Create(context.Background(), baseApplecontainerSpec()); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := r.starts[0].Argv[0]; got != "/custom/bin/container" {
+		t.Fatalf("create argv[0] = %q, want override /custom/bin/container", got)
+	}
+
+	// The override applies to every subcommand (exec/rm/start), not just create.
+	if _, err := c.Exec(context.Background(), "raw456", exec.Request{Argv: []string{"ls"}}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if err := c.Destroy(context.Background(), "raw456"); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	for _, argv := range r.recordedArgvs() {
+		if argv[0] != "/custom/bin/container" {
+			t.Fatalf("argv[0] = %q, want override /custom/bin/container", argv[0])
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -826,7 +857,7 @@ func TestCLI_WriteEnvFile_Error(t *testing.T) {
 	}
 
 	r := newFakeCLIRunner()
-	c := newCLIAPI(r, blocked)
+	c := newCLIAPI(r, blocked, resolveContainerBin())
 
 	if _, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "sess-1"); err == nil {
 		t.Fatal("writeEnvFile should error when the env-file root is not writable")
