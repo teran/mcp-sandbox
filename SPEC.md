@@ -2279,7 +2279,7 @@ apiVersion: applecontainer.profiles.sandbox.teran.dev/v1
 name: default
 description: macOS Linux-VM profile
 spec:
-  image: ghcr.io/teran/apple-container@sha256:…   # required; digest-pinned (§7.9)
+  image: ghcr.io/teran/apple-container@sha256:…   # required (parse-only); digest-pinning recommended (§7.9)
   network:
     mode: none                                    # default; host is operator opt-in
   cgroups:
@@ -2299,11 +2299,15 @@ spec:
 
 Reusing the docker schema is deliberate: an operator who already writes docker
 profiles understands an `applecontainer` profile at a glance, and the two
-drivers stay drop-in interchangeable on paper. The one deliberate difference is
-the **image** — here it is not merely *recommended* to be digest-pinned, it is
-**required** (§7.9, the stricter stance): a VM image is effectively a small
-operating system booted with host privileges, so pulling it by mutable tag is
-not acceptable.
+drivers stay drop-in interchangeable on paper. Like docker (§7.9), the **image**
+is validated **parse-only** — any valid reference (`name[:tag][@digest]`) from
+any registry is accepted — and **digest-pinning is the RECOMMENDED operator
+convention**, not enforced by the driver. Digest-pinning (`image@sha256:…`) is
+the operator's responsibility: pinning _exactly which_ image is booted is what
+removes the mutable-tag supply-chain risk for a VM image that boots with host
+privileges. The driver deliberately does **not** reject a floating tag — the
+builder is parse-only, leaving the digest-pinning decision to the operator, the
+same stance as the docker backend.
 
 **Security is where this driver earns its honest marker.** `EnforceHardening`
 (§6.11) runs first in `Service.Create`, re-asserting the immutable `Isolation`
