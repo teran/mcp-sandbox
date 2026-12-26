@@ -177,10 +177,14 @@ func buildApplecontainer(ctx driver.Context) (spec.SandboxSpec, error) {
 		Isolation:       iso,
 		ClientSessionID: ctx.Params.ClientSessionID,
 		Profile:         ctx.Name,
-		// REDUCED-POSTURE marker (SPEC §6.11 F1): the Apple Container runtime
-		// does not guarantee cap-drop, cgroup-quotas, no-new-privileges or
-		// tmpfs, even though the server policy may still declare them.
-		ReducedPosture: []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "tmpfs"},
+		// REDUCED-POSTURE marker (SPEC §6.11 F1): the Apple Container runtime's
+		// `container create` CLI expresses most of the enforced hardening
+		// (--read-only, --cap-drop ALL, --rm, --uid/--gid, --tmpfs, --cpus,
+		// --memory, --network, --workdir — emitted by createFlags in cli.go, so
+		// those guarantees are applied and not listed here). The one enforced
+		// knob with NO CLI option is no-new-privileges, so it is declared here
+		// honestly rather than claimed applied.
+		ReducedPosture: []string{"no-new-privileges"},
 	}, nil
 }
 

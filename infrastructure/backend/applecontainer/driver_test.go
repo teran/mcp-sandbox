@@ -6,8 +6,9 @@
 // memory_gb) with raw-value precedence, MemorySwap defaulting to Memory,
 // cwd-first mount honouring cwd.mode, non-root user override of the policy user,
 // and hardening always from the immutable policy — while additionally declaring
-// a REDUCED-POSTURE marker (cap-drop, cgroup-quotas, no-new-privileges, tmpfs are
-// not guaranteed on the Apple Container runtime). Unknown option keys fail closed.
+// a REDUCED-POSTURE marker (no-new-privileges is not guaranteed on the Apple
+// Container runtime; the other enforced knobs are expressed via the CLI in
+// cli.go). Unknown option keys fail closed.
 package applecontainer
 
 import (
@@ -582,14 +583,16 @@ sudo: never
 }
 
 // TestBuildApplecontainer_ReducedPosture pins the REDUCED-POSTURE marker: the
-// builder declares exactly the four isolation guarantees NOT provided by the
-// Apple Container runtime (SPEC §6.11 F1).
+// builder declares exactly the isolation guarantee NOT expressible via the
+// `container` CLI — no-new-privileges (SPEC §6.11 F1). The enforced knobs that
+// ARE expressible (read-only, cap-drop, rm, uid/gid, tmpfs, cpus, memory) are
+// emitted by the CLI seam (cli.go) and are therefore applied, not listed here.
 func TestBuildApplecontainer_ReducedPosture(t *testing.T) {
 	sp, err := buildApplecontainer(applecontainerCtx(t, validApplecontainerOptions))
 	if err != nil {
 		t.Fatalf("buildApplecontainer: %v", err)
 	}
-	want := []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "tmpfs"}
+	want := []string{"no-new-privileges"}
 	if len(sp.ReducedPosture) != len(want) {
 		t.Fatalf("ReducedPosture = %v, want %d values", sp.ReducedPosture, len(want))
 	}
