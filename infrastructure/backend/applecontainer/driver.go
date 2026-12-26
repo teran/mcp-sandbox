@@ -177,14 +177,17 @@ func buildApplecontainer(ctx driver.Context) (spec.SandboxSpec, error) {
 		Isolation:       iso,
 		ClientSessionID: ctx.Params.ClientSessionID,
 		Profile:         ctx.Name,
-		// REDUCED-POSTURE marker (SPEC §6.11 F1): the Apple Container runtime's
-		// `container create` CLI expresses most of the enforced hardening
-		// (--read-only, --cap-drop ALL, --rm, --uid/--gid, --tmpfs, --cpus,
-		// --memory, --network, --workdir — emitted by createFlags in cli.go, so
-		// those guarantees are applied and not listed here). The one enforced
-		// knob with NO CLI option is no-new-privileges, so it is declared here
-		// honestly rather than claimed applied.
-		ReducedPosture: []string{"no-new-privileges"},
+		// REDUCED-POSTURE marker (SPEC §6.11 F1 / §7.15): a full Linux VM does
+		// not enforce container-style cap-drop / cgroup-quotas /
+		// no-new-privileges / tmpfs semantics at the guest-kernel boundary the
+		// way a Docker container does. Even though the `container create` CLI
+		// *emits* --cap-drop ALL, --cpus/--memory and --tmpfs (createFlags in
+		// cli.go), "emitted ≠ enforced" for a VM — so those guarantees are
+		// declared REDUCED here honestly rather than claimed applied. The
+		// guarantees the VM genuinely enforces (readonly-rootfs, non-root,
+		// network-isolation, autoremove) are re-asserted via EnforceHardening
+		// and not listed.
+		ReducedPosture: []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "tmpfs"},
 	}, nil
 }
 

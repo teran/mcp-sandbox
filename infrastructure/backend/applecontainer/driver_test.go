@@ -6,9 +6,10 @@
 // memory_gb) with raw-value precedence, MemorySwap defaulting to Memory,
 // cwd-first mount honouring cwd.mode, non-root user override of the policy user,
 // and hardening always from the immutable policy — while additionally declaring
-// a REDUCED-POSTURE marker (no-new-privileges is not guaranteed on the Apple
-// Container runtime; the other enforced knobs are expressed via the CLI in
-// cli.go). Unknown option keys fail closed.
+// a REDUCED-POSTURE marker: a full Linux VM does not positively enforce
+// cap-drop / cgroup-quotas / no-new-privileges / tmpfs at the guest-kernel
+// boundary (SPEC §7.15), so those are declared REDUCED even though the CLI emits
+// flags for some of them. Unknown option keys fail closed.
 package applecontainer
 
 import (
@@ -583,16 +584,19 @@ sudo: never
 }
 
 // TestBuildApplecontainer_ReducedPosture pins the REDUCED-POSTURE marker: the
-// builder declares exactly the isolation guarantee NOT expressible via the
-// `container` CLI — no-new-privileges (SPEC §6.11 F1). The enforced knobs that
-// ARE expressible (read-only, cap-drop, rm, uid/gid, tmpfs, cpus, memory) are
-// emitted by the CLI seam (cli.go) and are therefore applied, not listed here.
+// builder declares exactly the isolation guarantees a full Linux VM cannot
+// positively enforce at the guest-kernel boundary — cap-drop, cgroup-quotas,
+// no-new-privileges and tmpfs (SPEC §6.11 F1 / §7.15). "Emitted ≠ enforced" for
+// a VM, so even the CLI-emitted knobs (--cap-drop ALL, --cpus/--memory, --tmpfs)
+// are honestly declared REDUCED, not claimed applied. The guarantees the VM
+// genuinely enforces (readonly-rootfs, non-root, network-isolation, autoremove)
+// are re-asserted via EnforceHardening and not listed.
 func TestBuildApplecontainer_ReducedPosture(t *testing.T) {
 	sp, err := buildApplecontainer(applecontainerCtx(t, validApplecontainerOptions))
 	if err != nil {
 		t.Fatalf("buildApplecontainer: %v", err)
 	}
-	want := []string{"no-new-privileges"}
+	want := []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "tmpfs"}
 	if len(sp.ReducedPosture) != len(want) {
 		t.Fatalf("ReducedPosture = %v, want %d values", sp.ReducedPosture, len(want))
 	}
