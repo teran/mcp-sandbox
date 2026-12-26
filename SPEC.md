@@ -2227,8 +2227,30 @@ and costlier to spin up than a Seatbelt child, and the operator should choose
 it deliberately. Seatbelt therefore remains the safe, cheap macOS default; the
 VM driver is the "I want a real kernel boundary on macOS" choice. As with every
 backend, `Available()` is evaluated **lazily** at `sandbox_create` (A02/N35):
-`runtime.GOOS == "darwin"`, `runtime.GOARCH == "arm64"`, and the
-`/usr/local/bin/container` binary being present.
+`runtime.GOOS == "darwin"`, `runtime.GOARCH == "arm64"`, **non-root**, and a
+`container` CLI present at **either** candidate path — `/usr/local/bin/container`
+(the signed-installer pkg) or `/opt/homebrew/bin/container` (Homebrew on Apple
+Silicon); the driver is selectable when **either** exists.
+
+The CLI path is **operator-overridable at the server level**: `APPLE_CONTAINER_CLI`
+is a server-level config override (the `application/config` → `backend.Config`
+chain, exactly like `DOCKER_HOST`). Empty (the default) means **auto-detect**
+from the candidate list above; when set, it is the exact absolute path the driver
+invokes as `argv[0]`. Like the rest of §7.15 this is **settled design** — the
+driver core is implemented, but if the env var is not yet wired into
+`backend.Config`, treat it as the designed mechanism rather than live behavior.
+
+The server **never starts the Apple container runtime** — no `container system
+start`, no apiserver management, anywhere in the driver. Apiserver readiness
+(e.g. `container system status` → "apiserver is not running") is the
+**operator's** responsibility, exactly like ensuring the Docker daemon
+(`dockerd`) is running before using the docker backend (§7.9). Consequently
+`Available()` is intentionally **local and cheap** — platform + binary presence
++ non-root — and does **not** probe apiserver readiness (a deliberate divergence
+from the docker backend's connectivity ping, to avoid selection flapping on
+transient runtime state). When the runtime is down, `Create`/`Exec` **fail
+closed** at the operation boundary with an error; the server never attempts to
+start it.
 
 The implementation follows the same **external-process seam** the Seatbelt
 driver already proved out (§7.12): the backend drives the Apple-shipped
