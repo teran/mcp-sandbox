@@ -254,6 +254,82 @@ func TestCLI_Exec_NoInlineEnv(t *testing.T) {
 	}
 }
 
+// TestCLI_Exec_EnvFileBeforeArgvTail closes the exec-path env-file behavioral
+// gap: on `container exec`, when the request carries env, the CLI MUST emit
+// `--env-file <tmpfs>` on the exec argv, placed BEFORE the req.Argv tail (so the
+// tail, e.g. `bash -c printenv SECRET`, stays the trailing argv array — S11),
+// and MUST keep the env on a 0600 tmpfs file (S02) with no inline `--env` and no
+// secret VALUE in any argv element. A mutation that drops the exec env-file
+// (or inlines the env) fails here.
+func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
+	r := newFakeCLIRunner()
+	c := newCLIUnderTest(t, r)
+	const secret = "super-secret-value-xyz789"
+	req := exec.Request{
+		Argv: []string{"bash", "-c", "printenv SECRET"},
+		Env:  map[string]string{"SECRET": secret},
+	}
+
+	if _, err := c.Exec(context.Background(), "applecontainer:raw456", req); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	argv := r.starts[0].Argv
+
+	// Shape: [<binary> exec <id> [--env-file <tmpfs>] <req.Argv...>].
+	if len(argv) < 4 || argv[0] != containerBinaryPath || argv[1] != "exec" {
+		t.Fatalf("argv = %q, want [<container binary> exec <id> ...]", argv)
+	}
+	if argv[2] != "raw456" {
+		t.Fatalf("argv[2] = %q, want the slug-stripped id raw456", argv[2])
+	}
+
+	// The req.Argv tail is preserved verbatim as the trailing argv array (S11).
+	wantTail := []string{"bash", "-c", "printenv SECRET"}
+	gotTail := argv[len(argv)-len(wantTail):]
+	if !slices.Equal(gotTail, wantTail) {
+		t.Fatalf("exec argv tail = %q, want %q (req.Argv passed as array, S11)", gotTail, wantTail)
+	}
+
+	// --env-file must be emitted (env is present) and must PRECEDE the tail.
+	envFile := envFileFromArgv(argv)
+	if envFile == "" {
+		t.Fatalf("argv = %q, want an --env-file on the exec path when env is present", argv)
+	}
+	if strings.Index(strings.Join(argv, "\x00"), "--env-file") > strings.Index(strings.Join(argv, "\x00"), wantTail[0]) {
+		t.Fatalf("argv = %q, --env-file must precede the req.Argv tail", argv)
+	}
+
+	// The env-file lives under the injected tmpfs envDir, is 0600 and carries
+	// the env as KEY=VALUE.
+	if filepath.Dir(envFile) != c.envDir {
+		t.Fatalf("env-file dir = %q, want %q (tmpfs)", filepath.Dir(envFile), c.envDir)
+	}
+	fi, err := os.Stat(envFile)
+	if err != nil {
+		t.Fatalf("env-file %q not written: %v", envFile, err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("env-file mode = %v, want 0600", fi.Mode().Perm())
+	}
+	data, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read env-file: %v", err)
+	}
+	if !strings.Contains(string(data), "SECRET="+secret) {
+		t.Fatalf("env-file contents = %q, want SECRET=%s", data, secret)
+	}
+
+	// No inline --env / --env= and no secret VALUE in any argv element (S02).
+	if containsToken(argv, "--env") || containsPrefix(argv, "--env=") {
+		t.Fatalf("argv = %q, must not contain an inline --env (S02)", argv)
+	}
+	for _, a := range argv {
+		if strings.Contains(a, secret) {
+			t.Fatalf("secret value leaked into argv element %q (S02)", a)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Destroy (stop + rm) and the "no machine" invariant
 // ---------------------------------------------------------------------------
