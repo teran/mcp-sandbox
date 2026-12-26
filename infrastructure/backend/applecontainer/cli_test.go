@@ -665,10 +665,17 @@ func TestCLI_Exec_EnvFileBeforeArgvTail(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Destroy (stop + rm) and the "no machine" invariant
+// Destroy (single `rm --force`) and the "no machine" invariant
 // ---------------------------------------------------------------------------
 
-func TestCLI_Destroy_StopsThenRemoves(t *testing.T) {
+// TestCLI_Destroy_RmForce_Running pins the single-step force-remove contract:
+// Destroy issues exactly ONE `container rm --force <id>` (the `delete` alias),
+// whose `--force` stops a running container and removes it in one step per the
+// CLI reference. This is the required shape because Create passes the immutable
+// Isolation's `--rm` (AutoRemove), so a two-step stop-then-rm would find nothing
+// at the rm step and fail. A mutation that regresses to a two-step stop+rm (or
+// drops --force) fails here.
+func TestCLI_Destroy_RmForce_Running(t *testing.T) {
 	r := newFakeCLIRunner()
 	c := newCLIUnderTest(t, r)
 
@@ -676,61 +683,87 @@ func TestCLI_Destroy_StopsThenRemoves(t *testing.T) {
 		t.Fatalf("Destroy: %v", err)
 	}
 	argvs := r.recordedArgvs()
-	if len(argvs) != 2 {
-		t.Fatalf("runner starts = %d, want 2 (stop then rm)", len(argvs))
+	if len(argvs) != 1 {
+		t.Fatalf("runner starts = %d, want 1 (single rm --force)", len(argvs))
 	}
-	if argvs[0][1] != "stop" || argvs[1][1] != "rm" {
-		t.Fatalf("destroy argv sequence = %q / %q, want stop then rm", argvs[0], argvs[1])
+	argv := argvs[0]
+	if argv[0] != resolveContainerBin() {
+		t.Fatalf("destroy argv[0] = %q, want %q", argv[0], resolveContainerBin())
 	}
-	for _, argv := range argvs {
-		if argv[0] != resolveContainerBin() {
-			t.Fatalf("destroy argv[0] = %q, want %q", argv[0], resolveContainerBin())
-		}
+	// One force-remove: `rm --force <id>` (rm is the delete alias; --force
+	// stops a running container and removes it in one step).
+	if argv[1] != "rm" {
+		t.Fatalf("destroy argv[1] = %q, want rm", argv[1])
+	}
+	if argv[2] != "--force" {
+		t.Fatalf("destroy argv[2] = %q, want --force", argv[2])
+	}
+	if argv[3] != "raw789" {
+		t.Fatalf("destroy target = %q, want the stripped id raw789", argv[3])
 	}
 }
 
-// TestCLI_Destroy_NonZeroExit_ReturnsError pins that a non-zero `container stop`
-// / `container rm` exit is surfaced from Destroy (BOTH the stop and rm paths),
-// carrying the CLI's stderr, instead of being treated as success. The stop-fails
-// and rm-fails cases are driven by per-invocation Wait results.
-func TestCLI_Destroy_NonZeroExit_ReturnsError(t *testing.T) {
-	for _, testCase := range []struct {
-		name    string
-		results []*Result // per-invocation Wait results (stop, rm)
-		wantErr string
-	}{
-		{
-			name:    "stop",
-			results: []*Result{{ExitCode: 1, Stderr: []byte("stop failed: not running\n")}},
-			wantErr: "stop failed: not running",
-		},
-		{
-			name:    "rm",
-			results: []*Result{{ExitCode: 0}, {ExitCode: 1, Stderr: []byte("rm failed: not found\n")}},
-			wantErr: "rm failed: not found",
-		},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			r := newFakeCLIRunner()
-			r.results = testCase.results
-			c := newCLIUnderTest(t, r)
+// TestCLI_Destroy_RmForce_IdempotentOnNotFound pins the X02 idempotency fix:
+// when the target container is already gone (e.g. auto-removed by the `--rm`
+// flag Create passed, or never created), the CLI reports a notFound error; a
+// `container rm` against it must be treated as SUCCESS — NOT an error — so the
+// session is not left orphaned in the manager. A mutation that surfaces the
+// not-found error (the original bug) fails here.
+func TestCLI_Destroy_RmForce_IdempotentOnNotFound(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.result = &Result{ExitCode: 1, Stderr: []byte(`Error: notFound: "container with ID raw789 not found"`)}
+	c := newCLIUnderTest(t, r)
 
-			err := c.Destroy(context.Background(), "applecontainer:raw789")
-			if err == nil {
-				t.Fatalf("Destroy (%s) should fail on a non-zero CLI exit", testCase.name)
-			}
-			if !strings.Contains(err.Error(), testCase.wantErr) {
-				t.Fatalf(
-					"Destroy (%s) error = %q, want it to carry the CLI stderr %q",
-					testCase.name, err.Error(), testCase.wantErr,
-				)
-			}
-		})
+	if err := c.Destroy(context.Background(), "applecontainer:raw789"); err != nil {
+		t.Fatalf("Destroy should treat a not-found rm as idempotent success, got: %v", err)
+	}
+	// The single force-remove was still attempted.
+	argvs := r.recordedArgvs()
+	if len(argvs) != 1 || argvs[0][1] != "rm" || argvs[0][2] != "--force" {
+		t.Fatalf("destroy argv = %q, want a single rm --force", argvs)
+	}
+}
+
+// TestCLI_Destroy_RealError_Surfaces pins that a GENUINE non-not-found failure
+// (e.g. a permission error) is still surfaced from Destroy, carrying the CLI's
+// stderr — it is NOT swallowed by the not-found tolerance. A mutation that
+// treats every non-zero exit as idempotent success fails here.
+func TestCLI_Destroy_RealError_Surfaces(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.result = &Result{ExitCode: 1, Stderr: []byte("operation not permitted\n")}
+	c := newCLIUnderTest(t, r)
+
+	err := c.Destroy(context.Background(), "applecontainer:raw789")
+	if err == nil {
+		t.Fatal("Destroy should surface a genuine non-not-found CLI error")
+	}
+	if !strings.Contains(err.Error(), "operation not permitted") {
+		t.Fatalf("Destroy error = %q, want it to carry the CLI stderr", err.Error())
+	}
+	if !strings.Contains(err.Error(), "destroy") {
+		t.Fatalf("Destroy error = %q, want the 'destroy' operation named", err.Error())
+	}
+}
+
+// TestCLI_Destroy_NonZeroExit_ReturnsError pins that a non-zero `container rm`
+// exit is surfaced from Destroy when it is NOT a not-found error, carrying the
+// CLI's stderr, instead of being treated as success.
+func TestCLI_Destroy_NonZeroExit_ReturnsError(t *testing.T) {
+	r := newFakeCLIRunner()
+	r.result = &Result{ExitCode: 1, Stderr: []byte("rm failed: operation not permitted\n")}
+	c := newCLIUnderTest(t, r)
+
+	err := c.Destroy(context.Background(), "applecontainer:raw789")
+	if err == nil {
+		t.Fatal("Destroy should fail on a non-zero rm exit that is not a not-found")
+	}
+	if !strings.Contains(err.Error(), "rm failed: operation not permitted") {
+		t.Fatalf("Destroy error = %q, want it to carry the CLI stderr", err.Error())
 	}
 }
 
 // TestCLI_NeverDrivesMachineSubcommand pins S11/S02-adjacent invariant: NO
-// recorded invocation — create, exec, stop or rm — ever contains the `machine`
+// recorded invocation — create, exec or rm — ever contains the `machine`
 // subcommand. The CLI must never drive `container machine` (SPEC §7.12).
 func TestCLI_NeverDrivesMachineSubcommand(t *testing.T) {
 	r := newFakeCLIRunner()
@@ -749,8 +782,8 @@ func TestCLI_NeverDrivesMachineSubcommand(t *testing.T) {
 	}
 
 	argvs := r.recordedArgvs()
-	if len(argvs) != 5 { // create + start + exec + stop + rm
-		t.Fatalf("runner starts = %d, want 5", len(argvs))
+	if len(argvs) != 4 { // create + start + exec + rm
+		t.Fatalf("runner starts = %d, want 4", len(argvs))
 	}
 	if anyArgvContainsMachine(argvs) {
 		t.Fatal("an invocation contains the `machine` subcommand — forbidden")

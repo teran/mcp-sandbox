@@ -321,17 +321,46 @@ func (c *cliAPI) Create(ctx context.Context, s spec.SandboxSpec) (string, error)
 	return id, nil
 }
 
-// Destroy builds `container stop <id>` then `container rm <id>`. The id is
+// Destroy removes the container idempotently. It issues a single
+// `container rm --force <id>` (the `delete` alias) — `--force` stops a running
+// container and removes it in one step, per the CLI reference — so a running
+// container is torn down in a single invocation. The one-step force-remove is
+// required, not cosmetic: Create passes the immutable Isolation's `--rm`
+// (AutoRemove), so a created container is AUTO-REMOVED the instant
+// `container stop <id>` succeeds; a two-step stop-then-rm would find nothing
+// at the rm step and (after the error-propagation fix) fail, orphaning the
+// session. A "not found" failure is therefore treated as SUCCESS (X02
+// idempotency): the container is already gone (e.g. auto-removed by `--rm`, or
+// never created). Any genuine non-not-found failure still surfaces. The id is
 // slug-stripped (a bare id passes through unchanged).
 func (c *cliAPI) Destroy(ctx context.Context, id string) error {
 	target := stripSlug(id)
-	for _, sub := range []string{"stop", "rm"} {
-		if _, err := c.runOk(ctx, []string{resolveContainerBin(), sub, target}, "destroy "+sub); err != nil {
-			return err
+	argv := []string{resolveContainerBin(), "rm", "--force", target}
+
+	res, err := c.run(ctx, argv)
+	if err != nil {
+		return fmt.Errorf("applecontainer: destroy: %w", err)
+	}
+	if res.ExitCode != 0 {
+		stderr := strings.TrimSpace(string(res.Stderr))
+		if isNotFound(stderr) {
+			// The container is already gone (auto-removed by `--rm`, or never
+			// created) — idempotent success (X02), not an error.
+			return nil
 		}
+
+		return fmt.Errorf("applecontainer: destroy: %s", stderr)
 	}
 
 	return nil
+}
+
+// isNotFound reports whether the CLI's stderr indicates the target container
+// does not exist — the runtime's notFound error, e.g. `Error: notFound:
+// "container with ID ... not found"`. Destroy maps this onto idempotent
+// success (X02): the container is already gone, so there is nothing to remove.
+func isNotFound(stderr string) bool {
+	return strings.Contains(strings.ToLower(stderr), "not found")
 }
 
 // Exec builds `container exec [--env-file <tmpfs>] <id> <req.Argv...>`, appending
