@@ -463,13 +463,13 @@ func TestFactoryNew_ThreadsAppleContainerCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("factory().New: %v", err)
 	}
-	bb, ok := b.(*Backend)
+	backend, ok := b.(*Backend)
 	if !ok {
 		t.Fatalf("factory-built backend is %T, want *Backend", b)
 	}
-	api, ok := bb.api.(*cliAPI)
+	api, ok := backend.api.(*cliAPI)
 	if !ok {
-		t.Fatalf("factory-built backend api is %T, want *cliAPI", bb.api)
+		t.Fatalf("factory-built backend api is %T, want *cliAPI", backend.api)
 	}
 	if api.bin != "/custom/bin/container" {
 		t.Fatalf("cliAPI.bin = %q, want the configured APPLE_CONTAINER_CLI override", api.bin)

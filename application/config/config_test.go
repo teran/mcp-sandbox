@@ -81,7 +81,10 @@ func TestLoad_AppleContainerCLI(t *testing.T) {
 func TestLoad_Defaults(t *testing.T) {
 	// Truly unset these vars (not empty — envconfig rejects "" for time.Duration)
 	// so envconfig defaults are exercised. restoreEnv re-applies the prior state.
-	unsetEnv(t, "DOCKER_HOST", "DOCKER_CONFIG", "APPLE_CONTAINER_CLI", "LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR")
+	unsetEnv(t,
+		"DOCKER_HOST", "DOCKER_CONFIG", "APPLE_CONTAINER_CLI",
+		"LOG_LEVEL", "LOG_FORMAT", "SANDBOX_IDLE_TIMEOUT", "SANDBOX_PROFILES_DIR",
+	)
 
 	c, err := Load()
 	if err != nil {

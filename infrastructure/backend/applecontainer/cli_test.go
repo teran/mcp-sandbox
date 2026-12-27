@@ -886,20 +886,20 @@ func TestCLI_EnvFile_PerSessionUniquePath(t *testing.T) {
 	r := newFakeCLIRunner()
 	c := newCLIUnderTest(t, r)
 
-	p1, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "session-one")
+	path1, err := c.writeEnvFile(map[string]string{"A": "1"}, nil, "session-one")
 	if err != nil {
 		t.Fatalf("writeEnvFile(session-one): %v", err)
 	}
-	p2, err := c.writeEnvFile(map[string]string{"B": "2"}, nil, "session-two")
+	path2, err := c.writeEnvFile(map[string]string{"B": "2"}, nil, "session-two")
 	if err != nil {
 		t.Fatalf("writeEnvFile(session-two): %v", err)
 	}
-	if p1 == p2 {
-		t.Fatalf("env-file paths must be unique per session, got both %q (shared fixed name)", p1)
+	if path1 == path2 {
+		t.Fatalf("env-file paths must be unique per session, got both %q (shared fixed name)", path1)
 	}
 	// Each path stays inside the tmpfs envDir.
-	if filepath.Dir(p1) != c.envDir || filepath.Dir(p2) != c.envDir {
-		t.Fatalf("env-file dirs = %q / %q, want both %q (tmpfs)", filepath.Dir(p1), filepath.Dir(p2), c.envDir)
+	if filepath.Dir(path1) != c.envDir || filepath.Dir(path2) != c.envDir {
+		t.Fatalf("env-file dirs = %q / %q, want both %q (tmpfs)", filepath.Dir(path1), filepath.Dir(path2), c.envDir)
 	}
 }
 
@@ -919,7 +919,10 @@ func TestCLI_EnvFile_SanitizesComponent(t *testing.T) {
 		t.Fatalf("env-file dir = %q, want %q (hostile id must not escape envDir)", filepath.Dir(p), c.envDir)
 	}
 	if filepath.Base(p) != "envfile-.._.._etc_passwd" {
-		t.Fatalf("env-file base = %q, want %q (slashes sanitized, dots kept within a single component)", filepath.Base(p), "envfile-.._.._etc_passwd")
+		t.Fatalf(
+			"env-file base = %q, want %q (slashes sanitized, dots kept within a single component)",
+			filepath.Base(p), "envfile-.._.._etc_passwd",
+		)
 	}
 }
 
