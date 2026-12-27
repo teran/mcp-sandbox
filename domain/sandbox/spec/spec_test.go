@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -250,5 +251,45 @@ func TestValidate_KeepsHardeningAndBoundedResourceChecks(t *testing.T) {
 				t.Fatalf("expected error containing %q, got: %v", want, err)
 			}
 		})
+	}
+}
+
+// TestDriverApplecontainer_AllDrivers pins that the new applecontainer driver
+// is a known driver enumerated by AllDrivers (SPEC §7.11).
+func TestDriverApplecontainer_AllDrivers(t *testing.T) {
+	if !slices.Contains(AllDrivers(), DriverApplecontainer) {
+		t.Fatalf("AllDrivers() = %v, want it to include DriverApplecontainer", AllDrivers())
+	}
+}
+
+// TestDriverApplecontainer_IsValidDriver pins that the applecontainer driver is
+// accepted by the fail-closed driver validation.
+func TestDriverApplecontainer_IsValidDriver(t *testing.T) {
+	if !IsValidDriver(DriverApplecontainer) {
+		t.Fatal("IsValidDriver(DriverApplecontainer) = false, want true")
+	}
+}
+
+// TestSandboxSpecValidate_ApplecontainerImageRequired pins that, like the docker
+// driver, the applecontainer driver requires an image (it runs a container
+// image, unlike seatbelt which runs host libraries).
+func TestSandboxSpecValidate_ApplecontainerImageRequired(t *testing.T) {
+	s := validSpec()
+	s.Driver = DriverApplecontainer
+	s.Image = " "
+	if err := s.Validate(); err == nil {
+		t.Fatal("applecontainer spec with empty image must fail validation")
+	} else if !strings.Contains(err.Error(), "Image is required") {
+		t.Fatalf("err = %v, want Image-is-required", err)
+	}
+}
+
+// TestSandboxSpecValidate_ApplecontainerImageAccepted pins that an
+// applecontainer spec carrying an image validates.
+func TestSandboxSpecValidate_ApplecontainerImageAccepted(t *testing.T) {
+	s := validSpec()
+	s.Driver = DriverApplecontainer
+	if err := s.Validate(); err != nil {
+		t.Fatalf("applecontainer spec with an image should validate: %v", err)
 	}
 }

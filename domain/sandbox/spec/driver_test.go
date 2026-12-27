@@ -24,7 +24,7 @@ func TestDriverConstants(t *testing.T) {
 // once, without duplicates.
 func TestAllDrivers(t *testing.T) {
 	got := AllDrivers()
-	want := []Driver{DriverAuto, DriverDocker, DriverSeatbelt}
+	want := []Driver{DriverAuto, DriverDocker, DriverSeatbelt, DriverApplecontainer}
 	if len(got) != len(want) {
 		t.Fatalf("AllDrivers() = %v, want %d entries", got, len(want))
 	}

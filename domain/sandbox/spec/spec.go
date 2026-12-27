@@ -21,17 +21,19 @@ const (
 	DriverDocker Driver = "docker"
 	// DriverSeatbelt selects the macOS sandbox-exec (Seatbelt) backend.
 	DriverSeatbelt Driver = "seatbelt"
+	// DriverApplecontainer selects the macOS Apple Container runtime backend.
+	DriverApplecontainer Driver = "applecontainer"
 )
 
 // AllDrivers returns every known driver (including auto).
 func AllDrivers() []Driver {
-	return []Driver{DriverAuto, DriverDocker, DriverSeatbelt}
+	return []Driver{DriverAuto, DriverDocker, DriverSeatbelt, DriverApplecontainer}
 }
 
 // IsValidDriver reports whether d is a known driver. The empty string is
 // treated as auto and is therefore valid (fail-closed rejects anything else).
 func IsValidDriver(d Driver) bool {
-	return d == "" || d == DriverAuto || d == DriverDocker || d == DriverSeatbelt
+	return d == "" || d == DriverAuto || d == DriverDocker || d == DriverSeatbelt || d == DriverApplecontainer
 }
 
 // Sandbox carries the darwin/Seatbelt-specific knobs of a sandbox (SPEC §7.12).
@@ -226,6 +228,15 @@ type SandboxSpec struct {
 	// uses it (with ClientSessionID and WorkingDir) as part of its
 	// deterministic, name-based session id (§7.8).
 	Profile string
+
+	// ReducedPosture is the honest REDUCED-POSTURE marker (SPEC §6.11 F1): a
+	// closed enum of isolation guarantees that a driver does NOT provide, even
+	// though the server-enforced policy may still declare them. It is filled by
+	// a driver builder (e.g. applecontainer declares cap-drop, cgroup-quotas,
+	// no-new-privileges, tmpfs are not guaranteed on the Apple Container
+	// runtime) and is a declaration, never a weakening of the enforced
+	// Isolation. It is empty for drivers that provide the full posture.
+	ReducedPosture []string
 }
 
 // Validate checks that the sandbox spec is well-formed and that the immutable
@@ -233,10 +244,11 @@ type SandboxSpec struct {
 // mode (bridge, none, host) is accepted — the network source is the
 // operator-authored profile (Phase 7), not a server allowlist.
 func (s *SandboxSpec) Validate() error {
-	// An image is required ONLY for the Docker driver. The Seatbelt driver runs
-	// on host libraries and has no image (SPEC §7.12); a direct caller leaves
-	// Driver empty to defer to backend selection, so no image is demanded.
-	if s.Driver == DriverDocker && strings.TrimSpace(s.Image) == "" {
+	// An image is required ONLY for the container drivers (Docker and the Apple
+	// Container runtime). The Seatbelt driver runs on host libraries and has no
+	// image (SPEC §7.12); a direct caller leaves Driver empty to defer to
+	// backend selection, so no image is demanded.
+	if (s.Driver == DriverDocker || s.Driver == DriverApplecontainer) && strings.TrimSpace(s.Image) == "" {
 		return fmt.Errorf("sandbox: Image is required")
 	}
 	// A NUL byte in the Seatbelt SBPL would terminate the string (SPEC §7.12).
