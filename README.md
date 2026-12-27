@@ -34,8 +34,9 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 - **MVP scope:** the **Docker** backend, plus an **experimental macOS
   `sandbox-exec` (Seatbelt) backend** (implemented — portable core wired +
   darwin `log stream` tailer; real-macOS verification via the darwin e2e, see
-  [macOS driver](#macos-driver-sandbox-exec-backend)). Apple Container and
-  other backends are designed for but not yet implemented.
+  [macOS driver](#macos-driver-sandbox-exec-backend)), and the
+  **`applecontainer` backend** (opt-in, macOS arm64 — runs an Apple Container
+  via Apple's `container` CLI, see `SPEC.md` §7.15).
 - **Deployment:** Local / **stdio-only**. No HTTP, no
   observability endpoint, no container image.
 
@@ -65,6 +66,11 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 ## Features
 
 - Per-session, isolated, **ephemeral** Docker sandboxes.
+- **`applecontainer` backend (opt-in, macOS arm64):** an alternative to the
+  Docker backend that runs an **Apple Container** via Apple's `container` CLI
+  (`container run`, etc.) — a real container backend on macOS arm64. It is
+  **not Introspectable** (`sandbox_stats` → `ErrCapabilityNotSupported`); see
+  `SPEC.md` §7.15.
 - Execute arbitrary commands inside the sandbox (scalar `command` executed via
   the profile-configured shell — **no shell-string concatenation**).
 - The session `cwd` is mounted **1:1 at the same absolute path** (read-only by
@@ -271,7 +277,9 @@ requirements and the testability seams.
 Releases are published for **Linux** and **macOS** — the two platforms we
 verify against our existing drivers: the **Docker backend** on Linux and the
 **`sandbox-exec` (Seatbelt) backend** on macOS (see the
-[macOS driver](#macos-driver-sandbox-exec-backend)).
+[macOS driver](#macos-driver-sandbox-exec-backend)). On macOS (arm64) the
+**`applecontainer` backend** (via Apple's `container` CLI) is available as an
+additional **opt-in** option alongside Docker/seatbelt (`SPEC.md` §7.15).
 
 **Windows** is untested — we do not use Windows directly and so cannot vouch
 for it. That said, there are currently **no known limitations** that would
@@ -297,6 +305,8 @@ auth via environment, no HTTP headers).
 | `ALLOW_DIRS`           | `[]` (none)                   | Permitted host dirs for mounts — gates the session `cwd` **and** every profile mount `source`; empty ⇒ deny all. Still required (§7.2). |
 | `ALLOW_SYMLINKS`       | `false`                       | Allow following symlinks outside `ALLOW_DIRS` (unsafe, default off). Identity-only `EvalSymlinks` + open-then-verify, **no** resolved-path re-gate (§7.2). |
 | `DOCKER_HOST`          | `unix:///var/run/docker.sock` | Docker daemon socket (unix).                                                                                                    |
+| `DOCKER_CONFIG`        | _(empty ⇒ ~/.docker)_         | Directory of the Docker client config used for registry auth — the same source `docker pull` uses; empty ⇒ the docker backend defaults to `~/.docker`. |
+| `APPLE_CONTAINER_CLI`  | _(empty ⇒ auto-detect)_       | Server-level override for the absolute path of the `container` CLI the applecontainer driver invokes as `argv[0]`; empty ⇒ auto-detect from the candidate paths (SPEC §7.15). |
 | `LOG_LEVEL`            | _(unset ⇒ logging disabled)_  | Enable + level. stdio logging is **on only when set**.                                                                          |
 | `LOG_FILENAME`         | —                             | stdio log file path, `chmod 600`.                                                                                               |
 | `LOG_FORMAT`           | `text`                        | `text` or `json`.                                                                                                               |
@@ -397,6 +407,11 @@ spec:          # driver-owned; replaces the legacy options: — interpreted ONLY
 > [envelope migration](#migration-to-the-envelope-form-apiversion--spec),
 > [Migration to `driver` + `options:`](#migration-to-driver--options),
 > [Driver architecture](#driver-architecture) and `SPEC.md` §7.11.
+
+The **`applecontainer`** driver is registered alongside `docker` and `seatbelt`
+(apiVersion `applecontainer.profiles.sandbox.teran.dev/v1`) with its own
+driver-owned `spec` fields: `image`, `env`, `mounts`, `network`, `publish`,
+`cgroups`, `user`, `tmpfs`, `workdir`, `init`, `sudo` (`SPEC.md` §7.15).
 
 Migrating from an older schema? See [Migrations & compatibility](#migrations--compatibility).
 
@@ -725,7 +740,7 @@ Grouped **read → write → delete** (S03):
 | ---- | ----- | ------- | --------------- |
 | `sandbox_list` | read | List sandboxes | — |
 | `sandbox_info` | read | Sandbox details | `id` |
-| `sandbox_stats` | read | Resource usage (docker); `ErrCapabilityNotSupported` on darwin | `id` |
+| `sandbox_stats` | read | Resource usage (docker); `ErrCapabilityNotSupported` on darwin and applecontainer | `id` |
 | `profile_list` | read | List operator profiles (`name`/`description`, no leakage) | — |
 | `sandbox_create` | write | Create a sandbox from an operator profile | `profile`, `session_id`, `cwd` |
 | `sandbox_exec` | write | Run a command inside a sandbox | `id`, `command` |
