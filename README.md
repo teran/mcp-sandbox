@@ -52,13 +52,20 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Profiles (operator-authored)](#profiles-operator-authored)
+  - [Transport, auth & TLS notes](#transport-auth--tls-notes)
 - [Sandbox lifecycle](#sandbox-lifecycle)
 - [macOS driver (`sandbox-exec` backend)](#macos-driver-sandbox-exec-backend)
+  - [Writing a Seatbelt (SBPL) profile](#writing-a-seatbelt-sbpl-profile)
 - [OpenCode setup](#opencode-setup)
 - [Tool surface](#tool-surface)
 - [Self-describing MCP server](#self-describing-mcp-server)
 - [Security](#security)
+  - [Docker socket access (known limitation)](#docker-socket-access-known-limitation)
+  - [macOS driver (security posture)](#macos-driver-security-posture)
 - [Migrations & compatibility](#migrations--compatibility)
+  - [Migration to `driver` + `options:`](#migration-to-driver--options)
+  - [Migration to the envelope form (`apiVersion` + `spec`)](#migration-to-the-envelope-form-apiversion--spec)
+  - [Migration from the old `sandbox_create`](#migration-from-the-old-sandbox_create)
 - [Terminology](#terminology)
 - [Development](#development)
 - [License](#license)
@@ -153,10 +160,9 @@ sandboxed container:
    sandbox_destroy { id: "<returned session id>" }   # or sandbox_destroy_all
    ```
 
-> ℹ️ **Note — cleanup is explicit, there is no automatic GC.** A sandbox lives
-> until you call `sandbox_destroy` / `sandbox_destroy_all`. Full mechanics in
-> [Sandbox lifecycle](#sandbox-lifecycle); every tool in
-> [Tool surface](#tool-surface).
+> ℹ️ **Cleanup is explicit — no automatic GC.** A sandbox lives until you call
+> `sandbox_destroy` / `sandbox_destroy_all`; see [Sandbox lifecycle](#sandbox-lifecycle)
+> and the [Tool surface](#tool-surface).
 
 ## Security model
 
@@ -173,9 +179,8 @@ shell capability inside the sandbox**:
 - The container is hardened (read-only rootfs, drop-all capabilities,
   no-new-privileges, seccomp, non-root user, resource limits) and **cannot be
   weakened by a caller** (immutable `Isolation`).
-- Everything is **ephemeral** and per-session. **Cleanup is explicit:** a sandbox
-  is destroyed **only** by `sandbox_destroy` / `sandbox_destroy_all` — there is
-  **no automatic GC** (see [Sandbox lifecycle](#sandbox-lifecycle)).
+- Everything is **ephemeral** and per-session. **Cleanup is explicit** — no
+  automatic GC; see [Sandbox lifecycle](#sandbox-lifecycle).
 
 The practical effect: the model can run **any** command it needs, safely
 confined — so the model-host no longer needs a host shell at all.
@@ -201,8 +206,7 @@ Highlights:
   shared handler pipeline (validate → access-log → dispatch → redact →
   structured output).
 - **Session lifecycle**: `create → use → destroy`, immutable mounts. Cleanup is
-  **explicit only** — see [Sandbox lifecycle](#sandbox-lifecycle); there is no
-  automatic GC.
+  **explicit only** — no automatic GC; see [Sandbox lifecycle](#sandbox-lifecycle).
 
 ### Driver architecture
 
@@ -550,6 +554,10 @@ export ALLOW_DIRS="/Users/me/projects/myapp"
 export LOG_LEVEL=info
 ./mcp-sandbox
 ```
+
+There is **no explicit flag that "enables the seatbelt backend"** — the backend
+is selected **automatically** (and lazily), based on the presence of
+`/usr/bin/sandbox-exec`; see the paragraph below.
 
 The backend is chosen **lazily** on the first `sandbox_create` (no outbound
 calls at startup): on macOS with `/usr/bin/sandbox-exec` present the
