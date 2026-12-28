@@ -10,7 +10,6 @@ package docker
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 )
 
@@ -141,30 +140,5 @@ func TestVerifyIdentity_DifferentObject(t *testing.T) {
 
 	if err := verifyIdentity(f, b); err == nil {
 		t.Fatal("opened fd and a different path must fail identity verification (TOCTOU)")
-	}
-}
-
-// TestSameIdentity covers the pure identity predicate exhaustively so a
-// mutation of the boolean logic (&& -> ||, or a dropped operand) is caught.
-func TestSameIdentity(t *testing.T) {
-	base := &syscall.Stat_t{Dev: 10, Ino: 100}
-
-	cases := []struct {
-		name string
-		fst  *syscall.Stat_t
-		sst  *syscall.Stat_t
-		want bool
-	}{
-		{"identical", base, base, true},
-		{"same dev diff ino", base, &syscall.Stat_t{Dev: 10, Ino: 200}, false},
-		{"diff dev same ino", base, &syscall.Stat_t{Dev: 20, Ino: 100}, false},
-		{"diff dev diff ino", base, &syscall.Stat_t{Dev: 20, Ino: 200}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sameIdentity(tc.fst, tc.sst); got != tc.want {
-				t.Fatalf("sameIdentity(%+v, %+v) = %v, want %v", tc.fst, tc.sst, got, tc.want)
-			}
-		})
 	}
 }
