@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
-	"github.com/teran/mcp-sandbox/application/tools/def"
 	"github.com/teran/mcp-sandbox/domain/requestid"
 )
 
@@ -128,11 +127,23 @@ func (l *Logger) Banner(appName, appVersion, commit, timestamp string) {
 	l.entry.Infof("Starting %s/%s (commit: %s; built at %s) ...", appName, appVersion, commit, timestamp)
 }
 
+// ToolSurface is the minimal tool metadata the logging layer needs to emit a
+// per-tool surface line (L10/L11). It is defined here rather than importing
+// application/tools/def so infrastructure/logging keeps its documented
+// infrastructure → domain edge (SPEC §6.1) and does not depend on application.
+type ToolSurface struct {
+	// Name is the unique tool name (e.g. "sandbox_list").
+	Name string
+	// Title is a short human-readable title.
+	Title string
+}
+
 // LogToolSurface emits one info line per registered tool (L10/L11). Every tool
 // in this server is static/always present, so always_present is always true
 // (L11). It is a no-op when logging is disabled (L02) or when the surface is
-// empty.
-func (l *Logger) LogToolSurface(tools []*def.ToolDef) {
+// empty. It accepts []ToolSurface (the minimal Name+Title view) rather than
+// application/tools/def.ToolDef so the package does not depend on application.
+func (l *Logger) LogToolSurface(tools []ToolSurface) {
 	if !l.enabled {
 		return
 	}

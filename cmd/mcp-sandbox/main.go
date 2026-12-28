@@ -18,6 +18,7 @@ import (
 
 	"github.com/teran/mcp-sandbox/application/config"
 	applicationprofile "github.com/teran/mcp-sandbox/application/profile"
+	"github.com/teran/mcp-sandbox/application/tools/def"
 	sandboxtool "github.com/teran/mcp-sandbox/application/tools/sandbox"
 	"github.com/teran/mcp-sandbox/infrastructure/backend"
 	// Blank-import the concrete backends so each init() registers it into
@@ -151,7 +152,11 @@ func buildServer(cfg *config.Config, logger *logging.Logger) (*mcp.Server, *mcps
 	// every tool is static/always present. No-op when logging is disabled (L02).
 	// Local wiring only — no outbound request (A02/N35).
 	tools := mcpserver.BuildTools(svc, sandboxtool.WithLoggingEnabled(logger.Enabled()))
-	logger.LogToolSurface(tools)
+
+	// Map the application-layer ToolDefs to the minimal logging surface view
+	// (Name+Title) so infrastructure/logging does not depend on application
+	// (SPEC §6.1) — the composition root (cmd) owns this cross-layer mapping.
+	logger.LogToolSurface(toToolSurface(tools))
 
 	return mcpserver.NewServer(
 		&mcp.Implementation{Name: appName, Version: appVersion},
@@ -159,6 +164,18 @@ func buildServer(cfg *config.Config, logger *logging.Logger) (*mcp.Server, *mcps
 		tools,
 		deps,
 	), svc
+}
+
+// toToolSurface maps the application-layer tool definitions onto the logging
+// layer's minimal surface identity (SPEC §6.1: infrastructure must not import
+// application). Only Name+Title are needed for the L10/L11 startup surface log.
+func toToolSurface(tools []*def.ToolDef) []logging.ToolSurface {
+	entries := make([]logging.ToolSurface, 0, len(tools))
+	for _, tool := range tools {
+		entries = append(entries, logging.ToolSurface{Name: tool.Name, Title: tool.Title})
+	}
+
+	return entries
 }
 
 // shutdownTeardown is the minimal sandbox-service capability serve needs at

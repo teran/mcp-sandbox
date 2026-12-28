@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/distribution/reference"
 	dockerconfig "github.com/docker/cli/cli/config"
@@ -736,19 +737,58 @@ func (b *Backend) verifyHostPath(src string) error {
 	if b.cfg.allowSymlinks {
 		return nil
 	}
-	// open-then-verify: open the resolved path and confirm its identity has
-	// not changed to escape the allowed roots.
-	f, err := os.Open(resolved)
+
+	// open-then-verify (S04, SPEC §7.2): open the canonicalized path with
+	// O_NOFOLLOW so a symlink swapped in as the final component between
+	// EvalSymlinks and open is rejected (ELOOP) — closing the TOCTOU window —
+	// then compare the opened fd's identity (dev+inode) against the
+	// canonicalized path to close the window between open and stat.
+	f, err := openNoFollow(resolved)
 	if err != nil {
 		return fmt.Errorf("open %q: %w", resolved, err)
 	}
 	defer func() { _ = f.Close() }()
-	realPath, err := filepath.EvalSymlinks(f.Name())
-	if err != nil {
-		return err
+
+	if err := verifyIdentity(f, resolved); err != nil {
+		return fmt.Errorf("host path %q: %w", src, err)
 	}
-	if realPath != resolved {
-		return fmt.Errorf("host path %q resolved to %q after open", src, realPath)
+
+	return nil
+}
+
+// openNoFollow opens path read-only with O_NOFOLLOW (syscall.O_NOFOLLOW on
+// darwin+linux, CGO_ENABLED=0), refusing to follow a symlink as the final
+// component. It is used by verifyHostPath to defend the TOCTOU window between
+// EvalSymlinks and open (SPEC §7.2). A symlink final component yields ELOOP.
+// The file is opened through os.OpenRoot scoped to the parent directory so the
+// path is resolved beneath a fixed root (G304: no directory traversal via a
+// variable path), mirroring how the logging layer opens its log file.
+func openNoFollow(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open root %q: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	return root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+}
+
+// verifyIdentity fstats the opened fd and compares its identity against a fresh
+// stat of path, closing the TOCTOU window between open and stat (S04, SPEC
+// §7.2). os.SameFile compares the underlying (dev, ino) platform-independently,
+// so no unchecked type assertion on os.FileInfo.Sys() is needed.
+func verifyIdentity(f *os.File, path string) error {
+	fdInfo, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("fstat %q: %w", path, err)
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %q: %w", path, err)
+	}
+	if !os.SameFile(fdInfo, pathInfo) {
+		return errors.New("identity changed after open (TOCTOU)")
 	}
 
 	return nil
