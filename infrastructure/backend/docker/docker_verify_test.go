@@ -10,6 +10,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -56,5 +57,114 @@ func TestVerifyHostPath_SymlinkOpenThenVerify(t *testing.T) {
 
 	if err := b.verifyHostPath(link); err != nil {
 		t.Fatalf("symlink resolving to an existing target must pass open-then-verify: %v", err)
+	}
+}
+
+// TestVerifyHostPath_AllowSymlinksFastPath pins the allowSymlinks=true
+// fast-path (SPEC §7.2): when the operator opts into following symlinks, the
+// backend returns after EvalSymlinks confirms the path resolves and skips
+// open-then-verify.
+func TestVerifyHostPath_AllowSymlinksFastPath(t *testing.T) {
+	b := newBackend(newFakeClient(), WithAllowSymlinks(true))
+
+	realDir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.verifyHostPath(link); err != nil {
+		t.Fatalf("allowSymlinks=true must accept a symlink path: %v", err)
+	}
+	if err := b.verifyHostPath(realDir); err != nil {
+		t.Fatalf("allowSymlinks=true must accept a real dir: %v", err)
+	}
+}
+
+// TestOpenNoFollow_RejectsSymlink pins the O_NOFOLLOW behaviour (S04, SPEC
+// §7.2): a path whose final component is a symlink must be rejected (ELOOP)
+// instead of silently followed — this is what defeats the TOCTOU swap.
+func TestOpenNoFollow_RejectsSymlink(t *testing.T) {
+	realDir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := openNoFollow(link)
+	if err == nil {
+		f.Close()
+		t.Fatal("openNoFollow must reject a symlink final component (O_NOFOLLOW)")
+	}
+}
+
+// TestOpenNoFollow_AcceptsDir pins the directory edge case: mount sources are
+// directories, and O_NOFOLLOW must NOT reject a real directory — only a symlink
+// final component is refused.
+func TestOpenNoFollow_AcceptsDir(t *testing.T) {
+	dir := t.TempDir()
+	f, err := openNoFollow(dir)
+	if err != nil {
+		t.Fatalf("openNoFollow must accept a real directory: %v", err)
+	}
+	defer f.Close()
+}
+
+// TestVerifyIdentity_SameFile pins the identity happy path: an opened fd and a
+// stat of the same path share (dev, ino), so verification passes.
+func TestVerifyIdentity_SameFile(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if err := verifyIdentity(f, dir); err != nil {
+		t.Fatalf("same object must match identity: %v", err)
+	}
+}
+
+// TestVerifyIdentity_DifferentObject pins the TOCTOU mismatch branch: when the
+// opened fd and the post-open stat of the path refer to DIFFERENT objects the
+// (dev, ino) identity differs and verification rejects — the check that defeats
+// a path swap between open and verify.
+func TestVerifyIdentity_DifferentObject(t *testing.T) {
+	a := t.TempDir()
+	b := t.TempDir()
+
+	f, err := os.Open(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if err := verifyIdentity(f, b); err == nil {
+		t.Fatal("opened fd and a different path must fail identity verification (TOCTOU)")
+	}
+}
+
+// TestSameIdentity covers the pure identity predicate exhaustively so a
+// mutation of the boolean logic (&& -> ||, or a dropped operand) is caught.
+func TestSameIdentity(t *testing.T) {
+	base := &syscall.Stat_t{Dev: 10, Ino: 100}
+
+	cases := []struct {
+		name string
+		fst  *syscall.Stat_t
+		sst  *syscall.Stat_t
+		want bool
+	}{
+		{"identical", base, base, true},
+		{"same dev diff ino", base, &syscall.Stat_t{Dev: 10, Ino: 200}, false},
+		{"diff dev same ino", base, &syscall.Stat_t{Dev: 20, Ino: 100}, false},
+		{"diff dev diff ino", base, &syscall.Stat_t{Dev: 20, Ino: 200}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameIdentity(tc.fst, tc.sst); got != tc.want {
+				t.Fatalf("sameIdentity(%+v, %+v) = %v, want %v", tc.fst, tc.sst, got, tc.want)
+			}
+		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/teran/mcp-sandbox/application/config"
+	"github.com/teran/mcp-sandbox/application/tools/def"
 	"github.com/teran/mcp-sandbox/infrastructure/backend"
 	"github.com/teran/mcp-sandbox/infrastructure/logging"
 )
@@ -451,5 +452,24 @@ func TestServe_ContextCancelled(t *testing.T) {
 
 	if !called {
 		t.Fatal("serve did not invoke the shutdown-teardown hook on context cancellation")
+	}
+}
+
+// TestToToolSurface pins the def.ToolDef -> logging.ToolSurface mapping: both
+// Name and Title must be carried through (SPEC §6.1: infrastructure must not
+// import application, so the composition root owns the mapping).
+func TestToToolSurface(t *testing.T) {
+	got := toToolSurface([]*def.ToolDef{
+		{Name: "sandbox_list", Title: "List sandbox sessions"},
+		{Name: "sandbox_create", Title: "Create a sandbox"},
+	})
+	if len(got) != 2 {
+		t.Fatalf("toToolSurface len = %d, want 2", len(got))
+	}
+	if got[0].Name != "sandbox_list" || got[0].Title != "List sandbox sessions" {
+		t.Fatalf("entry[0] = %+v, want sandbox_list/List sandbox sessions", got[0])
+	}
+	if got[1].Name != "sandbox_create" || got[1].Title != "Create a sandbox" {
+		t.Fatalf("entry[1] = %+v, want sandbox_create/Create a sandbox", got[1])
 	}
 }

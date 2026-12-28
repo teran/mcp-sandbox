@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/teran/mcp-sandbox/application/tools/def"
 )
 
 // TestLogToolSurface_EnabledEmitsPerTool pins L10/L11 at the logging layer:
@@ -22,7 +20,7 @@ func TestLogToolSurface_EnabledEmitsPerTool(t *testing.T) {
 	}
 	defer l.Close()
 
-	tools := []*def.ToolDef{
+	tools := []ToolSurface{
 		{Name: "sandbox_list", Title: "List sandbox sessions"},
 		{Name: "sandbox_create", Title: "Create a sandbox"},
 		{Name: "sandbox_destroy", Title: "Destroy a sandbox"},
@@ -66,7 +64,7 @@ func TestLogToolSurface_DisabledIsNoop(t *testing.T) {
 	}
 	defer l.Close()
 
-	l.LogToolSurface([]*def.ToolDef{{Name: "sandbox_list", Title: "List sandbox sessions"}})
+	l.LogToolSurface([]ToolSurface{{Name: "sandbox_list", Title: "List sandbox sessions"}})
 
 	if _, err := os.Stat(filename); err == nil {
 		t.Fatal("log file must not be created when logging is disabled")
