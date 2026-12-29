@@ -2384,6 +2384,16 @@ true` is declared only where such a mechanism exists.
   **returned to the model and logged** (no secrets) — **no silent retry/backoff**.
 - **Concurrency (X05):** per-session mutex serializes reads/writes; no
   partial/corrupt state; verified with `go test -race`.
+- **Reliability decision gate (X06):**
+  - **Retry** — **not applicable / none.** Failures on Docker API calls are
+    returned to the model and logged; there is **no silent retry/backoff** (X03).
+  - **Backpressure** — **not applicable.** The server is Local / stdio-only and
+    stdio is inherently serialized (one request at a time on the pipe); there is
+    no network concurrency to backpressure.
+  - **Retention / TTL** — **not applicable.** State is in-memory per-session and
+    cleanup is explicit-only (no automatic GC, §6.6); `SANDBOX_IDLE_TIMEOUT` is
+    accepted for compatibility but deliberately inert (no idle reaper, §6.8).
+  - **Caching** — **not applicable.** No cache layer is used.
 
 ---
 
@@ -2588,7 +2598,7 @@ socket**, accessed through the **official `github.com/docker/docker` SDK**.
 
 **MUST satisfied:** M01–M07, C01, C02, C04, C05, T01, T02, C01GO–C09GO,
 S01–S12, **S14**, R02, R05, R06, R07, B01, B02, B05, L01–L11,
-L01GO–L05GO, A01, A02, D01–D04, X01, X02, X03, X05, C03.
+L01GO–L05GO, A01, A02, A06, A07, A08, D01–D04, X01, X02, X03, X05, X06, C03.
 
 **Explicitly not applicable (documented):**
 
