@@ -40,7 +40,9 @@ encoded in an **immutable `Isolation` block** that a caller cannot weaken.
 | Scope                                  | Status                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Docker backend**                     | ✅ **MVP — implemented**                                                                                                                                                                                                                                                                                                                                                                                  |
-| Apple Container (and other backends)   | ⏳ **Future extension** — the `Backend` abstraction is designed for it (see [Architecture](#6-architecture)) but is **not** implemented in the MVP. An **experimental macOS `sandbox-exec` (Seatbelt) driver** is **implemented (portable core wired + darwin `log stream` tailer; darwin e2e run via `make e2e` on macOS)** — see [§7.12](#712-apple--sandbox-exec-driver-darwin-backend--experimental). |
+| Apple Container driver (`applecontainer`) | ✅ **Implemented (in-process third backend, opt-in)** — full Linux VM via Apple's `container` runtime (Virtualization.framework, macOS 26+ on Apple Silicon); **strictly opt-in**, never auto-selected (see [§7.15](#715-apple-container-driver-applecontainer)). |
+| macOS `sandbox-exec` (Seatbelt) driver | ✅ **Implemented (experimental)** — portable core wired + darwin `log stream` tailer; darwin e2e run via `make e2e` on macOS (see [§7.12](#712-apple--sandbox-exec-driver-darwin-backend--experimental)). |
+| Other backends                        | ⏳ **Future extension** — the `Backend` abstraction is designed for them (see [Architecture](#6-architecture)) but no backend beyond `docker`/`seatbelt`/`applecontainer` is implemented in the MVP. |
 | `CapStream` / `Mountable` capabilities | ⏳ Future — **not** implemented in the MVP                                                                                                                                                                                                                                                                                                                                                                |
 
 The rationale for Docker-first: _"Docker is everywhere"_ — it is the most
@@ -2351,9 +2353,12 @@ on **any** GOOS against a fake runner plus a fake `containerAPI` (the same
 injectable seam a future XPC path would use), keeping the `os/exec`/XPC boundary
 out of unit tests and holding the ≥95% coverage and gremlins 80/80 gates
 honestly. The real `/usr/local/bin/container` path is exercised by
-`darwin`-tagged tests, and a `//go:build e2e && darwin` smoke suite runs under
-the generic **`make e2e`** on a macOS CI job (§11), `t.Skipf`-ing gracefully
-where a live VM cannot be spawned. Everything above the runtime — profile
+`darwin`-tagged tests (the `//go:build darwin` runner tests). An
+applecontainer-specific `//go:build e2e && darwin` smoke suite is **not yet
+shipped** (deferred — see TODO "Deferred"); the only e2e smoke suite that
+exists is the darwin `sandbox-exec` one (§7.12/§11), so `make e2e` currently
+exercises only the darwin path, not a live applecontainer VM. Everything above
+the runtime — profile
 decoding, hardening, REDUCED-POSTURE projection, slug routing, redaction — is
 portable and fully covered in CI on any platform, leaving only the genuine VM
 lifecycle for real-macOS verification.
@@ -2484,9 +2489,11 @@ provider-agnostic; here it is realized in GitHub Actions:
   of the make interface — it runs as a standalone `gitleaks/gitleaks-action@v2`
   action job.
 - **e2e** stage: a **dedicated macOS CI `e2e` job** runs `make e2e` (`go test
--tags e2e ./...`) — the **darwin e2e smoke suite** (`//go:build e2e && darwin`)
-  spawns a live `/usr/bin/sandbox-exec` and tails the unified log on a real
-  macOS runner; on Linux the `darwin` build tag excludes it.
+  -tags e2e ./...`) — the **darwin e2e smoke suite** (`//go:build e2e && darwin`)
+  spawns a live `/usr/bin/sandbox-exec` on a real macOS runner and asserts the
+  robust signals only (exit code + `IsPolicyDenial`); it does **not** tail the
+  unified log — that tailer is unit-tested behind the `darwin` build tag (§7.12),
+  not exercised in the e2e. On Linux the `darwin` build tag excludes it.
 - **build** stage: **dedicated `build` CI job** running `make build` (goreleaser
   snapshot → single binary per platform, ldflags-embedded build metadata **B02**).
 - **release artifacts:** for a Local stdio-only server there is **no container
