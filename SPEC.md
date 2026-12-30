@@ -395,6 +395,7 @@ infrastructure/            adapters
   backend/
     docker/                Docker backend (official docker SDK, unix socket)
     darwin/                macOS Seatbelt (sandbox-exec) backend (§7.12)
+    applecontainer/        Apple Container runtime backend, opt-in (§7.15)
     registry.go            backend factory registry + capability-based selection
   mcp/                     MCP server wiring (go-sdk), SDK slog→logrus logger,
                            access log, resources; Service (sandbox service:
@@ -2300,6 +2301,12 @@ spec:
     mode: rw
   shell: bash
 ```
+
+> **Field status — accepted-but-inert (planned):** the driver currently **parses**
+> `publish`, `tmpfs`, `workdir`, and `init` from the profile `spec`, but they are
+> **not yet projected onto `SandboxSpec`** — they are accepted-but-inert, i.e.
+> future/planned work. Do not rely on them affecting behavior yet; the
+> corresponding SandboxSpec projection is outstanding.
 
 Reusing the docker schema is deliberate: an operator who already writes docker
 profiles understands an `applecontainer` profile at a glance, and the two

@@ -8,10 +8,6 @@
 ![MCP-Server](https://img.shields.io/badge/MCP-Server-000000?logo=modelcontextprotocol)
 [![Go Reference](https://pkg.go.dev/badge/github.com/teran/mcp-sandbox.svg)](https://pkg.go.dev/github.com/teran/mcp-sandbox)
 ![Go Version](https://img.shields.io/github/go-mod/go-version/teran/mcp-sandbox)
-![Coverage](https://img.shields.io/badge/coverage-%E2%89%A595%25-brightgreen)
-![gosec](https://img.shields.io/badge/gosec-passing-brightgreen)
-![govulncheck](https://img.shields.io/badge/govulncheck-passing-brightgreen)
-![gremlins](https://img.shields.io/badge/gremlins-mutation%20%E2%89%A580%25-brightgreen)
 
 > **CI gates** — enforced by the live **CI** badge above (green only when *every*
 > job passes): unit tests with **coverage ≥ 95%** · **gosec** · **govulncheck** ·
@@ -416,6 +412,11 @@ The **`applecontainer`** driver is registered alongside `docker` and `seatbelt`
 (apiVersion `applecontainer.profiles.sandbox.teran.dev/v1`) with its own
 driver-owned `spec` fields: `image`, `env`, `mounts`, `network`, `publish`,
 `cgroups`, `user`, `tmpfs`, `workdir`, `init`, `sudo` (`SPEC.md` §7.15).
+
+> **Field status — accepted-but-inert (planned):** the driver currently **parses**
+> `publish`, `tmpfs`, `workdir`, and `init` from the profile `spec`, but they are
+> **not yet projected onto `SandboxSpec`** — accepted-but-inert, i.e.
+> future/planned work. Do not rely on them affecting behavior yet.
 
 Migrating from an older schema? See [Migrations & compatibility](#migrations--compatibility).
 
