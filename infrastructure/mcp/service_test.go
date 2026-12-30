@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -1519,5 +1521,228 @@ func TestService_Create_ReHardensWeakenedSpec(t *testing.T) {
 	}
 	if err := fb.createdSpec.Validate(); err != nil {
 		t.Fatalf("re-hardened spec must validate: %v", err)
+	}
+}
+
+// cwdSpec builds a docker spec whose session cwd (WorkingDir + the 1:1 cwd
+// mount the builders produce) is `cwd`, plus optional extra profile mounts.
+func cwdSpec(cwd string, extra ...spec.Mount) spec.SandboxSpec {
+	sp := testSpec()
+	sp.Driver = spec.DriverDocker
+	sp.WorkingDir = cwd
+	sp.Mounts = append([]spec.Mount{{Source: cwd, Target: cwd, ReadOnly: true}}, extra...)
+
+	return sp
+}
+
+// mustEvalSymlinks resolves dir with filepath.EvalSymlinks, mirroring how
+// production canonicalizes ALLOW_DIRS in config.Validate before the S04 gate.
+// Tests must pass the RESOLVED temp dir as AllowDirs (on macOS t.TempDir()
+// returns a path under the /var -> /private/var symlink), otherwise the
+// resolved client cwd would be compared against an un-resolved allow dir and
+// spuriously rejected.
+func mustEvalSymlinks(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return resolved
+}
+
+// TestService_Create_ClientCwdSymlinkToOutside_Rejected is the core S04 fix: a
+// client cwd that is a symlink inside an allowed dir pointing OUTSIDE ALLOW_DIRS
+// must be REJECTED fail-closed before the backend is invoked. Before the fix the
+// pure string gate saw the in-ALLOW_DIRS symlink path and accepted it; the
+// backend then bind-mounted the resolved out-of-scope path.
+func TestService_Create_ClientCwdSymlinkToOutside_Rejected(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+	outside := t.TempDir()
+	link := filepath.Join(allowDir, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	if _, err := svc.Create(context.Background(), cwdSpec(link)); err == nil {
+		t.Fatal("client cwd symlink resolving outside ALLOW_DIRS must be rejected")
+	}
+	if fb.created {
+		t.Fatal("backend Create must NOT be invoked when the client cwd escapes ALLOW_DIRS")
+	}
+}
+
+// TestService_Create_ClientCwdSymlinkToInside_ResolvedMounted pins the positive
+// re-gate: a client cwd that is a symlink inside an allowed dir pointing to
+// another path INSIDE ALLOW_DIRS is accepted, and the RESOLVED target is what
+// gets mounted (sp.WorkingDir and the cwd mount source/target equal the resolved
+// path, not the symlink).
+func TestService_Create_ClientCwdSymlinkToInside_ResolvedMounted(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+	target := filepath.Join(allowDir, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(allowDir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	if _, err := svc.Create(context.Background(), cwdSpec(link)); err != nil {
+		t.Fatalf("client cwd symlink within ALLOW_DIRS must be accepted: %v", err)
+	}
+	if !fb.created {
+		t.Fatal("backend Create should be invoked")
+	}
+	if fb.createdSpec.WorkingDir != target {
+		t.Fatalf("WorkingDir = %q, want resolved %q", fb.createdSpec.WorkingDir, target)
+	}
+	if fb.createdSpec.Mounts[0].Source != target {
+		t.Fatalf("cwd mount source = %q, want resolved %q", fb.createdSpec.Mounts[0].Source, target)
+	}
+	if fb.createdSpec.Mounts[0].Target != target {
+		t.Fatalf("cwd mount target = %q, want resolved %q", fb.createdSpec.Mounts[0].Target, target)
+	}
+}
+
+// TestService_Create_ClientCwdPlainInside_AcceptedUnchanged pins that a plain
+// absolute client cwd inside ALLOW_DIRS is accepted and left unchanged.
+func TestService_Create_ClientCwdPlainInside_AcceptedUnchanged(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	if _, err := svc.Create(context.Background(), cwdSpec(allowDir)); err != nil {
+		t.Fatalf("plain in-AllowDirs client cwd must be accepted: %v", err)
+	}
+	if !fb.created {
+		t.Fatal("backend Create should be invoked")
+	}
+	if fb.createdSpec.WorkingDir != allowDir {
+		t.Fatalf("WorkingDir = %q, want unchanged %q", fb.createdSpec.WorkingDir, allowDir)
+	}
+	if fb.createdSpec.Mounts[0].Source != allowDir {
+		t.Fatalf("cwd mount source = %q, want unchanged %q", fb.createdSpec.Mounts[0].Source, allowDir)
+	}
+}
+
+// TestService_Create_ClientCwdMissing_Rejected pins fail-closed: a client cwd
+// that does not exist / fails to resolve (EvalSymlinks error) is rejected and
+// the backend is never invoked.
+func TestService_Create_ClientCwdMissing_Rejected(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+	missing := filepath.Join(allowDir, "does-not-exist")
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	if _, err := svc.Create(context.Background(), cwdSpec(missing)); err == nil {
+		t.Fatal("unresolvable client cwd must be rejected (fail-closed)")
+	}
+	if fb.created {
+		t.Fatal("backend Create must NOT be invoked for an unresolvable cwd")
+	}
+}
+
+// TestService_Create_ClientCwdOk_ProfileMountOutsideStillRejected pins no
+// regression of EnforceHardening's string gate: a valid client cwd plus an
+// out-of-scope profile mount must still be rejected.
+func TestService_Create_ClientCwdOk_ProfileMountOutsideStillRejected(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+	outside := t.TempDir()
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	sp := cwdSpec(allowDir, spec.Mount{Source: outside, Target: "/mnt", ReadOnly: true})
+	if _, err := svc.Create(context.Background(), sp); err == nil {
+		t.Fatal("out-of-scope profile mount must still be rejected by EnforceHardening")
+	}
+	if fb.created {
+		t.Fatal("backend Create must NOT be invoked when a profile mount is out of scope")
+	}
+}
+
+// TestService_Create_ClientCwdOk_ProfileMountInsideAccepted pins the positive
+// no-regression path: a valid client cwd plus an in-scope profile mount is
+// accepted.
+func TestService_Create_ClientCwdOk_ProfileMountInsideAccepted(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+	profSrc := filepath.Join(allowDir, "data")
+	if err := os.Mkdir(profSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	sp := cwdSpec(allowDir, spec.Mount{Source: profSrc, Target: "/data", ReadOnly: true})
+	if _, err := svc.Create(context.Background(), sp); err != nil {
+		t.Fatalf("in-scope profile mount alongside a valid cwd must be accepted: %v", err)
+	}
+	if !fb.created {
+		t.Fatal("backend Create should be invoked")
+	}
+}
+
+// TestService_Create_ProfileCwdTarget_NotCanonicalized pins constraint 2 / the
+// profile-cwd-target regression guard: when a profile overrides the cwd TARGET
+// to a container path ("/work"), the trusted operator target is NOT
+// canonicalized as a host path; only the (in-scope) client source is gated.
+func TestService_Create_ProfileCwdTarget_NotCanonicalized(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	sp := testSpec()
+	sp.Driver = spec.DriverDocker
+	sp.WorkingDir = "/work"
+	sp.Mounts = []spec.Mount{{Source: allowDir, Target: "/work", ReadOnly: true}}
+
+	if _, err := svc.Create(context.Background(), sp); err != nil {
+		t.Fatalf("profile cwd target spec must not be rejected: %v", err)
+	}
+	if !fb.created {
+		t.Fatal("backend Create should be invoked")
+	}
+	if fb.createdSpec.WorkingDir != "/work" {
+		t.Fatalf("WorkingDir = %q, want trusted target /work untouched", fb.createdSpec.WorkingDir)
+	}
+	if fb.createdSpec.Mounts[0].Target != "/work" {
+		t.Fatalf("cwd mount target = %q, want /work untouched", fb.createdSpec.Mounts[0].Target)
+	}
+	if fb.createdSpec.Mounts[0].Source != allowDir {
+		t.Fatalf("cwd mount source = %q, want %q", fb.createdSpec.Mounts[0].Source, allowDir)
+	}
+}
+
+// TestService_Create_WorkingDirNoCwdMount_NoOp covers the defensive branch where
+// no mount's Target equals WorkingDir (a spec with no recognizable cwd mount):
+// the cwd is not located/canonicalized, EnforceHardening still gates the
+// (in-scope) mounts, and Create succeeds.
+func TestService_Create_WorkingDirNoCwdMount_NoOp(t *testing.T) {
+	allowDir := mustEvalSymlinks(t, t.TempDir())
+
+	fb := &fakeBackend{}
+	svc := newTestServiceCfg(t, fb, backend.Config{AllowDirs: []string{allowDir}})
+
+	sp := testSpec()
+	sp.Driver = spec.DriverDocker
+	sp.WorkingDir = allowDir
+	sp.Mounts = []spec.Mount{{Source: allowDir, Target: "/other", ReadOnly: true}}
+
+	if _, err := svc.Create(context.Background(), sp); err != nil {
+		t.Fatalf("Create should succeed when no mount targets WorkingDir: %v", err)
+	}
+	if !fb.created {
+		t.Fatal("backend Create should be invoked")
 	}
 }

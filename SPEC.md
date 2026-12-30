@@ -1070,6 +1070,17 @@ itself can **never** be weakened (by profile or caller).
     tree may be mounted; the operator is trusted with the contents of that tree
     (analogous to an operator `chmod`-ing a file world-writable in their own
     home).
+  - **Client cwd is NOT operator-trusted (§7.2).** The **by-design note above
+    applies only to operator-authored profile mounts**, not to the
+    client-supplied session `cwd` (an untrusted input). Before the pure
+    `EnforceHardening` gate, `Service.Create` canonicalizes the client `cwd`
+    with `filepath.EvalSymlinks` and the Service re-gates the **resolved**
+    target against `ALLOW_DIRS` (fail-closed: an unresolvable cwd or one that
+    resolves outside `ALLOW_DIRS` is **rejected**, never silently mounted). The
+    resolved path is what gets mounted. The backend's identity-only open-then-
+    verify remains the TOCTOU defense. This closes the gap where a client cwd
+    that string-lives inside an allowed tree but is a symlink pointing to a
+    sensitive host path outside `ALLOW_DIRS` could previously be mounted.
   - **Path-shape gate (pure `EnforceHardening`, Service-level):** independent of
     the symlink step, the `ALLOW_DIRS` containment gate **fail-closes** on path
     shape — it rejects **non-absolute** mount sources, and rejects **any**
@@ -1960,7 +1971,7 @@ model is distributed across §7.1–§7.11; this block consolidates it.
 | ID     | Threat                                                                   | Docker exposure                                                                                                                                                                                                                                        |
 | ------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **D1** | **Container escape (kernel-escape)**                                     | **MED-HIGH.** No gVisor/runsc yet (roadmap §7.7); a kernel/container-runtime vulnerability could escape to the host at operator privilege. Mitigated by hardened defaults (seccomp, cap-drop ALL, no-new-privileges, non-root, read-only rootfs).       |
-| **D2** | **Host-path access via mounts**                                          | **LOW-MED.** Host access only via `ALLOW_DIRS` (S04), read-only by default; the pure `EnforceHardening` gate rejects non-absolute paths and any `.`/`..` traversal (fail-closed), and `verifyHostPath` does identity-only `EvalSymlinks` + open-then-verify + `O_NOFOLLOW` (TOCTOU) — **no** resolved-path re-gate against `ALLOW_DIRS`; a symlink inside an allowed dir pointing outward is **operator-authored and trusted**, not an escape (by design, §7.2); hardlinks mitigated at OS level (§7.2). A `cwd.mode=rw` mount widens the host-write surface.             |
+| **D2** | **Host-path access via mounts**                                          | **LOW-MED.** Host access only via `ALLOW_DIRS` (S04), read-only by default; the pure `EnforceHardening` gate rejects non-absolute paths and any `.`/`..` traversal (fail-closed), and `verifyHostPath` does identity-only `EvalSymlinks` + open-then-verify + `O_NOFOLLOW` (TOCTOU). The **client-supplied `cwd`** is additionally canonicalized and re-gated against `ALLOW_DIRS` before the pure gate (§7.2). A symlink inside an allowed dir pointing outward is **operator-authored and trusted** for profile mounts, not an escape (by design, §7.2); hardlinks mitigated at OS level (§7.2). A `cwd.mode=rw` mount widens the host-write surface.             |
 | **D3** | **Privilege escalation inside the container**                            | **MED.** Commands run unprivileged by default; scoped `exec -u 0` gives container-internal uid 0 still bounded by cap-drop ALL + no-new-privileges + read-only rootfs — never `--privileged`, never host root (§7.10).                                  |
 | **D4** | **Resource exhaustion (DoS)**                                            | **LOW-MED.** cgroup quotas (`Memory`/`MemorySwap`/`NanoCPUs`/`PidsLimit`/`Ulimits`) bound the container (§7.1). A runaway container cannot degrade the whole host beyond its quota.                                                                       |
 | **D5** | **Supply chain / image**                                                 | **MED (operator-managed).** Image comes from the operator profile; **digest-pinning is the recommended convention** (§7.9). No registry allowlist — the operator is the trust boundary for the image source.                                             |
