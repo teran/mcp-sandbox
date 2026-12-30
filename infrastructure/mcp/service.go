@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 
 	"github.com/sirupsen/logrus"
@@ -260,6 +261,19 @@ func (s *Service) BuildSpec(p *domainprofile.Profile, params domainprofile.Param
 // policy on the spec and gates every mount source by cfg.AllowDirs (S04),
 // fail-closed, so a weakened or out-of-scope spec never reaches a backend.
 func (s *Service) Create(ctx context.Context, sp spec.SandboxSpec) (*domainsession.Session, error) {
+	// Canonicalize the client-supplied cwd BEFORE the ALLOW_DIRS gate (S04,
+	// SPEC §7.2): an untrusted client cwd can be a symlink inside an allowed dir
+	// that resolves OUTSIDE ALLOW_DIRS, which the pure string gate in
+	// EnforceHardening cannot see. filepath.EvalSymlinks is IO and cannot live in
+	// the pure domain function, so it runs here — at the Service boundary where
+	// the ALLOW_DIRS gate is owned (SPEC §6.11 G) — and rewrites the cwd mount
+	// source to the resolved path, so EnforceHardening then gates the RESOLVED
+	// source. The docker backend's identity-only open-then-verify
+	// (verifyHostPath) is kept as the TOCTOU defense. Fail-closed: an
+	// unresolvable cwd is rejected, as is one that resolves outside ALLOW_DIRS.
+	if err := s.resolveClientCwd(&sp); err != nil {
+		return nil, err
+	}
 	if err := spec.EnforceHardening(s.defaultIsolation(), &sp, s.cfg.AllowDirs); err != nil {
 		return nil, err
 	}
@@ -273,6 +287,59 @@ func (s *Service) Create(ctx context.Context, sp spec.SandboxSpec) (*domainsessi
 	}
 
 	return rt.mgr.Create(ctx, sp)
+}
+
+// resolveClientCwd canonicalizes the client-supplied session cwd before the
+// ALLOW_DIRS gate (S04, SPEC §7.2). The client cwd is untrusted: it can be a
+// symlink inside an allowed dir that resolves OUTSIDE ALLOW_DIRS, which a pure
+// string gate cannot see. filepath.EvalSymlinks is IO, so it cannot live in the
+// pure domain EnforceHardening; it runs here, at the Service boundary where the
+// ALLOW_DIRS gate is owned (SPEC §6.11 G), and rewrites the cwd mount source to
+// the resolved path so EnforceHardening gates the RESOLVED source. The docker
+// backend's identity-only open-then-verify (verifyHostPath) is kept as the
+// TOCTOU defense. Fail-closed: an unresolvable cwd is rejected.
+//
+// The session-cwd mount is the mount whose container Target equals the spec
+// WorkingDir (both are the builder's cwdTarget); its Source is the client cwd.
+// When an operator profile overrides the cwd TARGET, WorkingDir is the trusted
+// operator target and is left untouched — only the untrusted client source is
+// canonicalized (constraint 2). In the default 1:1 layout (source == target ==
+// WorkingDir == client cwd) all three are rewritten together, so the docker
+// backend's skip-on-1:1 check (m.Source == s.WorkingDir && m.Target ==
+// s.WorkingDir) still matches and the resolved path is what gets mounted (no
+// double mount, constraint 4).
+func (s *Service) resolveClientCwd(sp *spec.SandboxSpec) error {
+	if sp.WorkingDir == "" {
+		return nil
+	}
+	idx := -1
+	for i := range sp.Mounts {
+		if sp.Mounts[i].Target == sp.WorkingDir {
+			idx = i
+
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	src := sp.Mounts[idx].Source
+	if src == "" {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return fmt.Errorf("sandbox: client cwd %q: %w", src, err)
+	}
+	sp.Mounts[idx].Source = resolved
+	if sp.Mounts[idx].Target == src {
+		sp.Mounts[idx].Target = resolved
+	}
+	if sp.WorkingDir == src {
+		sp.WorkingDir = resolved
+	}
+
+	return nil
 }
 
 // Get returns the session with the given id, routing a unique short/prefix id
