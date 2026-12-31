@@ -13,23 +13,34 @@
 > job passes): unit tests with **coverage ≥ 95%** · **gosec** · **govulncheck** ·
 > **go-arch-lint** · **gremlins** mutation ≥ 80% · **gitleaks** secret scan.
 
-> **Platforms:** **Linux** (Docker) · **macOS** (Docker, or Seatbelt `sandbox-exec` without a daemon)
+> **Platforms:** **Linux** (Docker) · **macOS** (Docker, Seatbelt `sandbox-exec`
+> without a daemon, or **applecontainer** — Apple's `container` CLI on arm64)
 
-A **Local (stdio-only) MCP server** that gives a model-host client (such as
-**opencode**) a safe, isolated environment to run arbitrary commands — a
-**drop-in replacement for the host shell**.
+**Run any command. Confined by default.**
 
-Instead of letting the model use the host shell directly, the model drives
-**mcp-sandbox**: for each session it provisions a **per-session, isolated Docker
-container** with the required directories mounted in, executes arbitrary
-commands inside that container, and destroys it via explicit
-`sandbox_destroy` / `sandbox_destroy_all` (per-session and ephemeral, but
-**cleanup is explicit** — there is no automatic GC). **Security is the top
-priority** — the sandbox is _more_ restrictive than the host, never less.
+Give your AI full shell power — without ever giving it your host.
 
-- **MVP scope:** the **Docker** backend, plus an **experimental macOS
-  `sandbox-exec` (Seatbelt) backend** (implemented — portable core wired +
-  darwin `log stream` tailer; real-macOS verification via the darwin e2e, see
+mcp-sandbox is a **Local (stdio-only) MCP server** that gives an AI model-host
+like **opencode** a safe, isolated place to run arbitrary commands. Instead of
+handing the model your host shell, it provisions a **per-session, ephemeral
+Docker container** per session: hardened by default, scoped to exactly the
+directories you allow, and destroyed when you say so. **Security is the
+product** — on the **Docker backend** the sandbox is _more_ restrictive than the
+host, never less, and a caller can never weaken it (the macOS **seatbelt** and
+**applecontainer** backends are strictly weaker — see
+[Security](#security) and the [Backends](#backends) table).
+
+The model-host client gets a **drop-in replacement for the host shell**: instead
+of letting the model use the host shell directly, it drives **mcp-sandbox** —
+for each session the server provisions a **per-session, isolated container**
+with the required directories mounted in, executes arbitrary commands inside it,
+and destroys it via explicit `sandbox_destroy` / `sandbox_destroy_all`
+(per-session and ephemeral, but **cleanup is explicit** — there is no automatic
+GC).
+
+- **MVP scope:** the **Docker** backend, the **macOS `sandbox-exec` (Seatbelt)
+  backend** (implemented — portable core wired + darwin `log stream` tailer;
+  real-macOS verification via the darwin e2e, see
   [macOS driver](#macos-driver-sandbox-exec-backend)), and the
   **`applecontainer` backend** (opt-in, macOS arm64 — runs an Apple Container
   via Apple's `container` CLI, see `SPEC.md` §7.15).
@@ -38,13 +49,21 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 
 ## Table of contents
 
+- [Why mcp-sandbox?](#why-mcp-sandbox)
 - [Features](#features)
 - [Quick start](#quick-start)
 - [Security model](#security-model)
+- [Security](#security)
+  - [Security highlights](#security-highlights)
+  - [Honest limitations / not guaranteed on macOS](#honest-limitations--not-guaranteed-on-macos)
+  - [Docker socket access (known limitation)](#docker-socket-access-known-limitation)
+  - [macOS driver (security posture)](#macos-driver-security-posture)
+  - [applecontainer (security posture)](#applecontainer-security-posture)
 - [Architecture & design](#architecture--design)
   - [Driver architecture](#driver-architecture)
 - [Requirements](#requirements)
 - [Supported platforms](#supported-platforms)
+  - [Backends](#backends)
 - [Installation](#installation)
 - [Configuration](#configuration)
 - [Profiles (operator-authored)](#profiles-operator-authored)
@@ -55,9 +74,6 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 - [OpenCode setup](#opencode-setup)
 - [Tool surface](#tool-surface)
 - [Self-describing MCP server](#self-describing-mcp-server)
-- [Security](#security)
-  - [Docker socket access (known limitation)](#docker-socket-access-known-limitation)
-  - [macOS driver (security posture)](#macos-driver-security-posture)
 - [Migrations & compatibility](#migrations--compatibility)
   - [Migration to `driver` + `options:`](#migration-to-driver--options)
   - [Migration to the envelope form (`apiVersion` + `spec`)](#migration-to-the-envelope-form-apiversion--spec)
@@ -66,9 +82,37 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 - [Development](#development)
 - [License](#license)
 
+## Why mcp-sandbox?
+
+Your AI needs a shell — but it shouldn't be yours.
+
+- **Models want full shell power.** Real work (builds, tests, package installs,
+  ad-hoc scripts, repo-wide greps) needs a real shell — not a toy read-only API.
+- **The host shell is a privilege you can't afford to grant.** Handing a model
+  your `$SHELL` hands it your files, your credentials, your network and your
+  identity. One over-eager command and it's gone.
+- **mcp-sandbox is the drop-in middle ground.** A per-session container with
+  **full shell capability inside**, confined by an **immutable security policy
+  the model cannot weaken**, scoped to exactly the directories you allow, and
+  destroyed when you say so.
+- **Trust is the buying decision.** That's why the Security sections sit right
+  after Quick Start — read them before you wire anything up.
+
 ## Features
 
-- Per-session, isolated, **ephemeral** Docker sandboxes.
+| What it does | Why it matters |
+| --- | --- |
+| **Per-session, ephemeral Docker sandboxes** | Every session gets a fresh, isolated container — no state bleeds between sessions; destroyed on `sandbox_destroy` (cleanup is explicit, no GC). |
+| **Hardened by default** | Read-only rootfs, drop-all capabilities, no-new-privileges, seccomp, non-root user, bounded resources, tmpfs working dir, auto-remove — safe without any tuning. |
+| **Operator-authored profiles** | Image, env, mounts, network, limits, user and sudo live in **read-only YAML** profiles the model references by name — no per-request knobs, nothing to weaken. |
+| **`ALLOW_DIRS` filesystem scoping** | The sandbox reaches host dirs only through allow-listed paths; the client-supplied `cwd` is re-gated by `EvalSymlinks` (fail-closed). Deny-by-default everywhere else. |
+| **Secret-safe** | A single redaction layer hides `secret:true` fields; secrets go into tmpfs `0600` files, **never** argv or image. |
+| **Live streaming output** | Long-running tools stream `notifications/progress` — redacted and ANSI-sanitized. |
+| **Multiple backends** | Docker (Linux/macOS), macOS `sandbox-exec` (seatbelt), and `applecontainer` (arm64) — pick the isolation that fits (see [Backends](#backends)). |
+| **Local stdio only** | No HTTP, no network listener, no container image — the server opens nothing. |
+
+**Also included:**
+
 - **`applecontainer` backend (opt-in, macOS arm64):** an alternative to the
   Docker backend that runs an **Apple Container** via Apple's `container` CLI
   (`container run`, etc.) — a real container backend on macOS arm64. It is
@@ -79,16 +123,7 @@ priority** — the sandbox is _more_ restrictive than the host, never less.
 - The session `cwd` is mounted **1:1 at the same absolute path** (read-only by
   default; `rw` opt-in via the profile's `cwd.mode`); files come from the image,
   the host, or the runtime — **mount + exec is the core mechanism**.
-- **Operator-authored sandbox profiles** (Phase 7): the image, env, mounts,
-  network, cgroup limits, user and sudo are declared in **read-only YAML
-  profiles** under `SANDBOX_PROFILES_DIR`, referenced by name on
-  `sandbox_create` — no per-request knobs, no profile create/edit/delete tools.
-- **Hardened by default**: read-only rootfs, drop-all capabilities, no-new-
-  privileges, seccomp, non-root user, bounded resources, tmpfs working dir,
-  auto-remove.
 - **Immutable `Isolation` policy** the caller cannot weaken.
-- Secret-safe output: a single redaction layer hides `secret:true` fields from
-  all output and logs.
 - **Live streaming output**: long-running tools (starting with `sandbox_exec`)
   emit `notifications/progress` so the model-host sees command output and the
   call parameters as they run — additive, redacted and ANSI-sanitized (see
@@ -111,11 +146,13 @@ sandboxed container:
 1. **Build or install the server.**
 
    ```bash
-   # build from source (produces binaries in dist/):
+   # build from source (goreleaser emits binaries under a platform subdir):
    git clone https://github.com/teran/mcp-sandbox.git && cd mcp-sandbox
    make build
+   # the binary is under dist/mcp-sandbox_<os>_<arch>/mcp-sandbox —
+   # or locate it with: $(find dist -name mcp-sandbox)
    # …or install the latest release binary:
-   #   go install github.com/teran/mcp-sandbox@latest
+   #   go install github.com/teran/mcp-sandbox/cmd/mcp-sandbox@latest
    ```
 
    Prebuilt binaries are also published on GitHub tags (goreleaser).
@@ -133,11 +170,14 @@ sandboxed container:
    Profiles are operator-authored, read-only YAML — see
    [Profiles](#profiles-operator-authored).
 
-3. **Scope the host and start the server.**
+3. **Scope the host and start the server.** `ALLOW_DIRS` gates the session
+   `cwd` and every profile mount `source` (empty ⇒ deny all) — set it before
+   starting, and make sure your profile exists under `SANDBOX_PROFILES_DIR`
+   (default `~/.config/sandbox/profiles`):
 
    ```bash
    export ALLOW_DIRS="/path/to/your/project"   # gates cwd + every mount source
-   ./dist/mcp-sandbox
+   ./dist/mcp-sandbox_darwin_arm64/mcp-sandbox   # or: $(find dist -name mcp-sandbox)
    ```
 
 4. **Wire it up in opencode** — deny the host `shell` tool and register
@@ -162,6 +202,14 @@ sandboxed container:
 
 ## Security model
 
+> **Scope — Docker backend.** This section describes the **Docker** backend (the
+> default and the security target). On macOS the `sandbox-exec` (seatbelt)
+> backend is **policy-based containment, not container isolation**, and is
+> strictly weaker — see [macOS driver (security posture)](#macos-driver-security-posture)
+> and the [applecontainer (security posture)](#applecontainer-security-posture)
+> note. On the Docker backend the sandbox is _more_ restrictive than the host,
+> never less, and a caller cannot weaken it.
+
 mcp-sandbox is built around a **deny-by-default** security model with **full
 shell capability inside the sandbox**:
 
@@ -178,8 +226,161 @@ shell capability inside the sandbox**:
 - Everything is **ephemeral** and per-session. **Cleanup is explicit** — no
   automatic GC; see [Sandbox lifecycle](#sandbox-lifecycle).
 
+**Trust boundaries.** Four distinct parties, with four different trust levels:
+
+- **model-host caller = untrusted** — can never weaken the immutable `Isolation`
+  or widen `ALLOW_DIRS`;
+- **operator profile author = trusted** — chooses image, env, network, limits,
+  user and sudo;
+- **sandbox = untrusted** — the command inside it is treated as hostile;
+- **host kernel = the boundary** — a container escape would be a host compromise
+  at operator privilege; **gVisor/runsc is the roadmap target** for a stronger
+  boundary.
+
 The practical effect: the model can run **any** command it needs, safely
 confined — so the model-host no longer needs a host shell at all.
+
+## Security
+
+The sandbox **replaces the host shell**, so security is enforced by the server
+and cannot be weakened by a caller (`SandboxSpec.Isolation` is immutable):
+
+- Read-only rootfs; **drop-all capabilities** (minimal re-add); no-new-
+  privileges; **seccomp** (default MVP profile; custom profile is mandatory
+  roadmap); **non-root** user inside.
+- Bounded `PidsLimit`, `Memory`/`MemorySwap`, `NanoCPUs`, `Ulimits` (from the
+  profile's `cgroups`, §7.11).
+- **Network comes from the operator profile** — `bridge` (default) or `none`;
+  `host` is permitted **only when the operator authors it** into a profile, never
+  implicitly.
+- tmpfs mounts: **`/run`** (`rw,noexec,nosuid,nodev`, sandbox-user-owned, holds the `/run/sandbox` secrets dir) and **`/tmp`** (`rw,nosuid,nodev`, writable; some daemons like Docker Desktop force `noexec` on tmpfs, so runtime compilation uses the writable bind-mounted `cwd`); `AutoRemove=true`.
+- Host filesystem access **only** via `ALLOW_DIRS`, read-only by default,
+  canonicalized with `EvalSymlinks` + identity-only open-then-verify (TOCTOU);
+  this gates the
+  session `cwd` **and** every profile mount `source`; the session `cwd` is the
+  sanctioned bind-mount (read-only default). The client-supplied session `cwd`
+  is an **untrusted input**: `Service.Create` canonicalizes it with
+  `EvalSymlinks` and **re-gates the resolved target against `ALLOW_DIRS`**
+  (fail-closed — an unresolvable or resolving-outside path is rejected) before
+  mounting, distinct from operator-authored profile mounts, which are
+  operator-trusted (S04).
+- Single **redaction layer** hides `secret:true` fields from all output and
+  logs; secrets delivered as tmpfs `0600` files under `/run/sandbox`, never
+  command-line/image.
+- **`command` is intentionally NOT masked in the access-log (S02 disclaimer):**
+  the `sandbox_exec` access-log records `command` as passed, **not** secret-
+  redacted — no masking is applied. `command` is **not** a channel for secrets;
+  use tmpfs `0600` secret files instead (§7.3).
+- **No shell-string concatenation/interpolation (S11/N21):** `sandbox_exec`
+  takes a scalar `command` passed as **one element** of a **fixed**
+  `[<shell>,"-c",command]` wrapper (shell from the profile, default `bash`,
+  §7.11) — no user string is interpolated into a shell string; the only other
+  `sh -c` is the server-authored fixed secret-writer script.
+- **Session ids are namespaced `slug:internalID`** (§7.8), not server-generated
+  opaque ids: the session manager calls the backend **first** and uses its
+  returned id as the internal part — for the Docker backend that is the
+  **container id** (a sandbox is directly traceable to its container via
+  `docker ps`), for darwin it is a deterministic, name-based **25-char derived
+  id** (a UUIDv5 of `[profile, session_id, cwd]`, base36-encoded). An opaque `crypto/rand` 64-hex id
+  is only a **fallback** when a backend returns an empty id. Ownership is also
+  labelled on the container (`dev.teran.sandbox.owner` / the OpenCode session
+  label).
+- **Operator-authored profiles** (Phase 7): the image, env, mounts, network,
+  limits, user and sudo are declared in **read-only** YAML files the model
+  references by name; a profile can never weaken the immutable `Isolation`
+  block (§7.11).
+- Supply chain: sandbox images come from the operator profile with **parse-only
+  validation**; **digest-pinning is the recommended operator convention**
+  (§7.9), and dependencies are pinned to latest stable, signed packages.
+
+### Security highlights
+
+- **Immutable `Isolation`** — the caller can never weaken the hardening.
+- **Host access only via `ALLOW_DIRS`** — deny-by-default; the client-supplied
+  `cwd` is re-gated (fail-closed).
+- **Secrets go to tmpfs `0600` files** — never argv, env or image.
+- **No shell-string concatenation** — scalar `command` through a fixed wrapper.
+- **HITL** for destructive tools (`sandbox_destroy` / `sandbox_destroy_all`).
+- **Clear trust boundaries** — see the [Security model](#security-model).
+
+### Honest limitations / not guaranteed on macOS
+
+- **seatbelt** = policy-based containment, **not** container isolation; runs as
+  the **current host user**; uses a **deprecated Apple API**; an
+  `(allow default)` tail re-opens surfaces (only the file scope really
+  isolates). See [macOS driver (security posture)](#macos-driver-security-posture).
+- **applecontainer** = a full Linux VM that declares an honest **REDUCED-POSTURE**
+  marker and has **no live e2e** yet. See
+  [applecontainer (security posture)](#applecontainer-security-posture).
+- **Docker socket** = effectively root on the host; prefer **rootless Docker**.
+  See [Docker socket access](#docker-socket-access-known-limitation).
+- **No in-server TLS** — stdio only, no HTTP listener (S01).
+- **Nothing here is a kernel-escape guarantee** — gVisor/runsc is the roadmap
+  target for a stronger boundary.
+
+### Docker socket access (known limitation)
+
+The Docker socket (`/var/run/docker.sock`) is effectively **root on the host**.
+The server mitigates this by preferring a **rootless Docker** daemon or running
+in an isolated environment with socket access confined to the server process.
+Review and choose the socket access model appropriate to your host. See
+`SPEC.md` §7.6.
+
+### macOS driver (security posture)
+
+The `sandbox-exec` backend (`SPEC.md` §7.12) is **policy-based containment,
+not kernel/container isolation** and is strictly **weaker** than the Docker
+backend:
+
+- **Shared host kernel** — no namespaces; an SBPL bypass or kernel bug is a
+  full host compromise at the operator's privilege, not a root boundary.
+- **No cgroup resource quotas** — only soft per-process `setrlimit`
+  (`nofile`/`cpu`/`as`/`nproc`/`fsize`/`stack`/`core`); a runaway process can
+  degrade the whole host (DoS). `sandbox_stats` → `ErrCapabilityNotSupported`.
+- **No network isolation** — macOS has no network namespaces, so only
+  `network-outbound` is enforceable and it cannot be restricted by destination.
+- **No uid change** — the sandbox runs as the **current host user** (`UIDGID`
+  is not applied; only `euid != 0` is refused), sharing the host user's identity.
+- **No `no-new-privileges` / read-only-rootfs / cap-drop / tmpfs-workdir
+  enforcement** — those immutable `Isolation` fields are validated by
+  `spec.Validate`, but the darwin backend has **no mechanism** to enforce them
+  (`runner_darwin.go` applies only `Setpgid`). See `SPEC.md` §7.12.
+- **No image / digest supply-chain boundary** — there is no image; SBPL runs on
+  host libraries against the operator-authored profile.
+- **Deprecated Apple API** — `/usr/bin/sandbox-exec(1)` and `sandbox_init(3)`
+  are deprecated and **not guaranteed** by Apple as a security boundary.
+- **`(allow default)` boundary reduction** — where the operator profile uses
+  `(allow default)` for non-file operations, it re-opens mach-lookup/sysctl/
+  iokit/ipc/network/syscall; the real isolation is then the **file** scope only.
+
+It blocks direct access to disallowed paths (e.g. `cat ~/.secret`) at the
+kernel level via a deny-by-default SBPL profile, with **SBPL-injection
+validation** on every typed path (each path is rejected if it contains any SBPL
+metacharacter). It is a convenience for macOS hosts — treat it as a
+lower-security alternative to the Docker backend, never as an equivalent. Full
+threat model: `SPEC.md` §7.13.
+
+### applecontainer (security posture)
+
+The **applecontainer** backend (`SPEC.md` §7.15) runs a **full Linux VM** on
+macOS arm64 via Apple's `container` CLI. It is a **real container backend** on
+macOS, but it is **not** equivalent to Docker isolation: even though the
+`container create` CLI *emits* `--cap-drop ALL`, `--cpus`/`--memory` and
+`--tmpfs`, **"emitted ≠ enforced"** for a VM. The driver therefore honestly
+declares a **REDUCED-POSTURE** marker for the guarantees the guest-kernel
+boundary does not positively enforce:
+
+- **`cap-drop`** — not enforced at the guest-kernel boundary;
+- **`cgroup-quotas`** — not enforced at the guest-kernel boundary;
+- **`no-new-privileges`** — not enforced at the guest-kernel boundary;
+- **`tmpfs`** — not enforced at the guest-kernel boundary.
+
+It has a **weaker Phase-1 EUID boundary**, an **external-process model** (the
+`container` CLI), and there is **no live applecontainer e2e** yet — `make e2e`
+covers the **darwin** path only. The guarantees the VM genuinely enforces
+(read-only rootfs, non-root user, network isolation, auto-remove) are
+re-asserted by `EnforceHardening`. Treat applecontainer as opt-in and
+lower-confidence than the Docker backend until it has live e2e coverage.
 
 ## Architecture & design
 
@@ -203,6 +404,32 @@ Highlights:
   structured output).
 - **Session lifecycle**: `create → use → destroy`, immutable mounts. Cleanup is
   **explicit only** — no automatic GC; see [Sandbox lifecycle](#sandbox-lifecycle).
+
+**Two-phase request flow — where security is enforced.** Phase 1 (spec build)
+canonicalizes untrusted inputs and hardens; Phase 2 (backend select) routes to
+the least-surprising available backend:
+
+```mermaid
+flowchart TB
+  subgraph MCP["MCP server (Local stdio) — infrastructure/mcp"]
+    H[shared handler-wrapper: validate → access-log → dispatch → redact → structured output]
+  end
+  H --> C[Service.Create]
+  C --> P[profile by name]
+  P --> R1[driver builder-registry — domain/sandbox/driver]
+  R1 --> S[SandboxSpec]
+  S --> CW[resolveClientCwd: EvalSymlinks]
+  CW --> E[EnforceHardening + ALLOW_DIRS gate — domain/sandbox/spec/enforce.go]
+  E -- fail-closed if weakened / out-of-scope --> REJ[reject — never reaches a backend]
+  E --> SEL[backend registry Select: capability + priority + Available]
+  SEL --> RT[per-driver runtime: backend + session manager, lazy]
+  RT --> SM[slug:internalID session]
+  RT -. type-assertion: Lifecycle/Executable/Introspectable .-> BE[concrete backend: docker | seatbelt | applecontainer]
+```
+
+> `resolveClientCwd` (via `filepath.EvalSymlinks`) runs **before** the
+> `ALLOW_DIRS` gate — the untrusted client `cwd` is canonicalized and the
+> resolved source is what `EnforceHardening` gates (fail-closed; S04).
 
 ### Driver architecture
 
@@ -285,12 +512,27 @@ additional **opt-in** option alongside Docker/seatbelt (`SPEC.md` §7.15).
 for it. That said, there are currently **no known limitations** that would
 prevent mcp-sandbox from working under **WSL2**.
 
+### Backends
+
+A consolidated view of the three drivers and how they differ (selection is by
+capability coverage + `Available()` **first**, then the requested driver, then
+priority — Docker is the default, `SPEC.md` §6.3):
+
+| Driver (apiVersion group) | Slug | Platform | Runtime | `Available()` | Introspectable | Isolation posture |
+| --- | --- | --- | --- | --- | --- | --- |
+| `docker` (`docker.profiles.sandbox.teran.dev/v1`) | `docker` | Linux · macOS (with a daemon) | Docker container | Docker daemon reachable | yes (`sandbox_stats`) | **Full** container isolation (namespaces, cgroups, seccomp, read-only rootfs) — the **security target** |
+| `seatbelt` (`seatbelt.profiles.sandbox.teran.dev/v1`) | `seatbelt` | macOS | `/usr/bin/sandbox-exec` child (no daemon) | `/usr/bin/sandbox-exec` present | no → `ErrCapabilityNotSupported` | **Policy-based**, strictly weaker — no namespaces/cgroups/uid-change, runs as host user (see [macOS driver (security posture)](#macos-driver-security-posture)) |
+| `applecontainer` (`applecontainer.profiles.sandbox.teran.dev/v1`) | `applecontainer` | macOS arm64 | Apple `container` CLI (full Linux VM) | `container` CLI present | no → `ErrCapabilityNotSupported` | **REDUCED-POSTURE** — a full Linux VM, but `cap-drop`, `cgroup-quotas`, `no-new-privileges`, `tmpfs` are not enforced at the guest-kernel boundary (see [applecontainer (security posture)](#applecontainer-security-posture)) |
+
 ## Installation
 
 ```bash
 git clone https://github.com/teran/mcp-sandbox.git
 cd mcp-sandbox
-make build            # produces binaries in dist/
+make build            # goreleaser: binaries land under dist/mcp-sandbox_<os>_<arch>/
+# binary: dist/mcp-sandbox_<os>_<arch>/mcp-sandbox   (or: $(find dist -name mcp-sandbox))
+# …or install the latest release binary:
+#   go install github.com/teran/mcp-sandbox/cmd/mcp-sandbox@latest
 ```
 
 Binary releases are published on GitHub tags (goreleaser).
@@ -302,7 +544,7 @@ auth via environment, no HTTP headers).
 
 | Env                    | Default                       | Description                                                                                                                     |
 | ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `ALLOW_DIRS`           | `[]` (none)                   | Permitted host dirs for mounts — gates the session `cwd` **and** every profile mount `source`; empty ⇒ deny all. Still required (§7.2). |
+| `ALLOW_DIRS`           | `[]` (none)                   | Permitted host dirs for mounts — gates the session `cwd` **and** every profile mount `source`; empty ⇒ deny all. Still required (§7.2). The client-supplied session `cwd` is an **untrusted input**: `Service.Create` canonicalizes it with `EvalSymlinks` and re-gates the resolved target against `ALLOW_DIRS` (fail-closed), distinct from operator-authored profile mounts. |
 | `ALLOW_SYMLINKS`       | `false`                       | Allow following symlinks outside `ALLOW_DIRS` (unsafe, default off). Identity-only `EvalSymlinks` + open-then-verify, **no** resolved-path re-gate (§7.2). |
 | `DOCKER_HOST`          | `unix:///var/run/docker.sock` | Docker daemon socket (unix).                                                                                                    |
 | `DOCKER_CONFIG`        | _(empty ⇒ ~/.docker)_         | Directory of the Docker client config used for registry auth — the same source `docker pull` uses; empty ⇒ the docker backend defaults to `~/.docker`. |
@@ -797,7 +1039,7 @@ can discover everything it needs without any external file (`SPEC.md` §5.2).
   sandbox server."), tool grouping (read → write → delete), a secrets warning
   (never put secrets in a command or env — use tmpfs `0600` secret files on
   `sandbox_create`), and an index of the guidance resources.
-- **`resources` capability** — six read-only **markdown** playbooks are
+- **`resources` capability** — read-only **markdown** playbooks are
   registered under `sandbox://guidance/*` and appear in the MCP catalog:
   `overview`, `shell-restricted-redirect`, `sandbox-create`, `sandbox-exec`,
   `filesystem-mounts` (incl. the **GOCACHE/GOTMPDIR** recipe for compile-in-
@@ -811,96 +1053,6 @@ can discover everything it needs without any external file (`SPEC.md` §5.2).
 There is **no standalone skill file** and **no AGENTS.md pointer** — the
 self-description travels with the server over the protocol, so it stays in sync
 with the implementation automatically.
-
-## Security
-
-The sandbox **replaces the host shell**, so security is enforced by the server
-and cannot be weakened by a caller (`SandboxSpec.Isolation` is immutable):
-
-- Read-only rootfs; **drop-all capabilities** (minimal re-add); no-new-
-  privileges; **seccomp** (default MVP profile; custom profile is mandatory
-  roadmap); **non-root** user inside.
-- Bounded `PidsLimit`, `Memory`/`MemorySwap`, `NanoCPUs`, `Ulimits` (from the
-  profile's `cgroups`, §7.11).
-- **Network comes from the operator profile** — `bridge` (default) or `none`;
-  `host` is permitted **only when the operator authors it** into a profile, never
-  implicitly.
-- tmpfs mounts: **`/run`** (`rw,noexec,nosuid,nodev`, sandbox-user-owned, holds the `/run/sandbox` secrets dir) and **`/tmp`** (`rw,nosuid,nodev`, writable; some daemons like Docker Desktop force `noexec` on tmpfs, so runtime compilation uses the writable bind-mounted `cwd`); `AutoRemove=true`.
-- Host filesystem access **only** via `ALLOW_DIRS`, read-only by default,
-  canonicalized with `EvalSymlinks` + identity-only open-then-verify (TOCTOU);
-  this gates the
-  session `cwd` **and** every profile mount `source`; the session `cwd` is the
-  sanctioned bind-mount (read-only default).
-- Single **redaction layer** hides `secret:true` fields from all output and
-  logs; secrets delivered as tmpfs `0600` files under `/run/sandbox`, never
-  command-line/image.
-- **`command` is intentionally NOT masked in the access-log (S02 disclaimer):**
-  the `sandbox_exec` access-log records `command` as passed, **not** secret-
-  redacted — no masking is applied. `command` is **not** a channel for secrets;
-  use tmpfs `0600` secret files instead (§7.3).
-- **No shell-string concatenation/interpolation (S11/N21):** `sandbox_exec`
-  takes a scalar `command` passed as **one element** of a **fixed**
-  `[<shell>,"-c",command]` wrapper (shell from the profile, default `bash`,
-  §7.11) — no user string is interpolated into a shell string; the only other
-  `sh -c` is the server-authored fixed secret-writer script.
-- **Session ids are namespaced `slug:internalID`** (§7.8), not server-generated
-  opaque ids: the session manager calls the backend **first** and uses its
-  returned id as the internal part — for the Docker backend that is the
-  **container id** (a sandbox is directly traceable to its container via
-  `docker ps`), for darwin it is a deterministic, name-based **25-char derived
-  id** (a UUIDv5 of `[profile, session_id, cwd]`, base36-encoded). An opaque `crypto/rand` 64-hex id
-  is only a **fallback** when a backend returns an empty id. Ownership is also
-  labelled on the container (`dev.teran.sandbox.owner` / the OpenCode session
-  label).
-- **Operator-authored profiles** (Phase 7): the image, env, mounts, network,
-  limits, user and sudo are declared in **read-only** YAML files the model
-  references by name; a profile can never weaken the immutable `Isolation`
-  block (§7.11).
-- Supply chain: sandbox images come from the operator profile with **parse-only
-  validation**; **digest-pinning is the recommended operator convention**
-  (§7.9), and dependencies are pinned to latest stable, signed packages.
-
-### Docker socket access (known limitation)
-
-The Docker socket (`/var/run/docker.sock`) is effectively **root on the host**.
-The server mitigates this by preferring a **rootless Docker** daemon or running
-in an isolated environment with socket access confined to the server process.
-Review and choose the socket access model appropriate to your host. See
-`SPEC.md` §7.6.
-
-### macOS driver (security posture)
-
-The `sandbox-exec` backend (`SPEC.md` §7.12) is **policy-based containment,
-not kernel/container isolation** and is strictly **weaker** than the Docker
-backend:
-
-- **Shared host kernel** — no namespaces; an SBPL bypass or kernel bug is a
-  full host compromise at the operator's privilege, not a root boundary.
-- **No cgroup resource quotas** — only soft per-process `setrlimit`
-  (`nofile`/`cpu`/`as`/`nproc`/`fsize`/`stack`/`core`); a runaway process can
-  degrade the whole host (DoS). `sandbox_stats` → `ErrCapabilityNotSupported`.
-- **No network isolation** — macOS has no network namespaces, so only
-  `network-outbound` is enforceable and it cannot be restricted by destination.
-- **No uid change** — the sandbox runs as the **current host user** (`UIDGID`
-  is not applied; only `euid != 0` is refused), sharing the host user's identity.
-- **No `no-new-privileges` / read-only-rootfs / cap-drop / tmpfs-workdir
-  enforcement** — those immutable `Isolation` fields are validated by
-  `spec.Validate`, but the darwin backend has **no mechanism** to enforce them
-  (`runner_darwin.go` applies only `Setpgid`). See `SPEC.md` §7.12.
-- **No image / digest supply-chain boundary** — there is no image; SBPL runs on
-  host libraries against the operator-authored profile.
-- **Deprecated Apple API** — `/usr/bin/sandbox-exec(1)` and `sandbox_init(3)`
-  are deprecated and **not guaranteed** by Apple as a security boundary.
-- **`(allow default)` boundary reduction** — where the operator profile uses
-  `(allow default)` for non-file operations, it re-opens mach-lookup/sysctl/
-  iokit/ipc/network/syscall; the real isolation is then the **file** scope only.
-
-It blocks direct access to disallowed paths (e.g. `cat ~/.secret`) at the
-kernel level via a deny-by-default SBPL profile, with **SBPL-injection
-validation** on every typed path (each path is rejected if it contains any SBPL
-metacharacter). It is a convenience for macOS hosts — treat it as a
-lower-security alternative to the Docker backend, never as an equivalent. Full
-threat model: `SPEC.md` §7.13.
 
 ## Migrations & compatibility
 
