@@ -107,6 +107,16 @@ func buildSeatbelt(ctx driver.Context) (spec.SandboxSpec, error) {
 		Sandbox:         spec.Sandbox{SBPL: o.SBPL, MachLookups: o.MachLookups, Sysctls: o.Sysctls},
 		ClientSessionID: ctx.Params.ClientSessionID,
 		Profile:         ctx.Name,
+		// REDUCED-POSTURE marker (SPEC §6.11 F1 / §7.12): the Seatbelt driver
+		// runs as the current host user under sandbox-exec and enforces no
+		// cap-drop, no cgroup quotas (no cgroups on macOS), no
+		// no-new-privileges, no non-root uid change (only euid != 0), no
+		// read-only rootfs and no tmpfs-workdir — those isolation guarantees
+		// are NOT provided on darwin, so they are declared REDUCED honestly
+		// rather than claimed applied. The guarantees the backend genuinely
+		// enforces (deny-by-default SBPL, network rules, euid != 0, setrlimit)
+		// are re-asserted via EnforceHardening and not listed.
+		ReducedPosture: []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "non-root", "readonly-rootfs", "tmpfs"},
 	}, nil
 }
 
