@@ -40,7 +40,7 @@ encoded in an **immutable `Isolation` block** that a caller cannot weaken.
 | Scope                                  | Status                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Docker backend**                     | ✅ **MVP — implemented**                                                                                                                                                                                                                                                                                                                                                                                  |
-| Apple Container driver (`applecontainer`) | ✅ **Implemented (in-process third backend, opt-in)** — full Linux VM via Apple's `container` runtime (Virtualization.framework, macOS 26+ on Apple Silicon); **strictly opt-in**, never auto-selected (see [§7.15](#715-apple-container-driver-applecontainer)). |
+| Apple Container driver (`applecontainer`) | 🟡 **Partially implemented (in-process third backend, opt-in)** — full Linux VM via Apple's `container` runtime (Virtualization.framework, macOS 26+ on Apple Silicon); **strictly opt-in**, never auto-selected. `publish`/`tmpfs`/`workdir`/`init` are accepted-but-inert (planned) and the applecontainer e2e suite is deferred (see [§7.15](#715-apple-container-driver-applecontainer)). |
 | macOS `sandbox-exec` (Seatbelt) driver | ✅ **Implemented (experimental)** — portable core wired + darwin `log stream` tailer; darwin e2e run via `make e2e` on macOS (see [§7.12](#712-apple--sandbox-exec-driver-darwin-backend--experimental)). |
 | Other backends                        | ⏳ **Future extension** — the `Backend` abstraction is designed for them (see [Architecture](#6-architecture)) but no backend beyond `docker`/`seatbelt`/`applecontainer` is implemented in the MVP. |
 | `CapStream` / `Mountable` capabilities | ⏳ Future — **not** implemented in the MVP                                                                                                                                                                                                                                                                                                                                                                |
@@ -2252,9 +2252,10 @@ The CLI path is **operator-overridable at the server level**: `APPLE_CONTAINER_C
 is a server-level config override (the `application/config` → `backend.Config`
 chain, exactly like `DOCKER_HOST`). Empty (the default) means **auto-detect**
 from the candidate list above; when set, it is the exact absolute path the driver
-invokes as `argv[0]`. Like the rest of §7.15 this is **settled design** — the
-driver core is implemented, but if the env var is not yet wired into
-`backend.Config`, treat it as the designed mechanism rather than live behavior.
+invokes as `argv[0]`. Like the rest of §7.15 this is **live behavior**: the env
+var is wired into `backend.Config.AppleContainerCLI` and threaded from
+`application/config` via main.go — the same `DOCKER_HOST`-style chain described
+above — and the driver core selects the override at `Available()`/`Create` time.
 
 The server **never starts the Apple container runtime** — no `container system
 start`, no apiserver management, anywhere in the driver. Apiserver readiness

@@ -231,8 +231,9 @@ connectivity pings, no eager data fetches. Backend `Available()` is evaluated
   can hold docker and seatbelt sandboxes simultaneously.
 - **Session id = namespaced backend id (SPEC §7.8):** every session id is
   `slug:internalID` — the manager calls the backend first and uses its returned
-  id as the **internal** part (docker = **container id**, darwin = **`darwin-N`**;
-  an empty backend id falls back to an opaque 64-hex id), namespaced by the
+  id as the **internal** part (docker = **container id**, darwin = a deterministic
+  **25-char base36 id** — a UUIDv5 of `[profile, session_id, cwd]`, §7.8; an
+  empty backend id falls back to an opaque 64-hex id), namespaced by the
   backend's slug (`docker:` / `seatbelt:`). Backends **strip the slug** before
   their underlying API call, and the service routes by slug (`resolveSessionID`,
   no `sessionDriver` map). The docker
