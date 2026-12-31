@@ -178,6 +178,30 @@ func TestBuildSeatbelt_ResultEnforceHardening(t *testing.T) {
 	}
 }
 
+// TestBuildSeatbelt_ReducedPosture pins the REDUCED-POSTURE marker (SPEC §6.11
+// F1 / §7.12): the Seatbelt driver runs as the current host user under
+// sandbox-exec and does not enforce cap-drop, cgroup-quotas,
+// no-new-privileges, non-root (no uid change), readonly-rootfs or
+// tmpfs-workdir — so those isolation guarantees are honestly declared REDUCED,
+// never presented as full isolation. The guarantees the backend genuinely
+// enforces (deny-by-default SBPL, network rules, euid != 0, setrlimit) are
+// re-asserted via EnforceHardening and not listed.
+func TestBuildSeatbelt_ReducedPosture(t *testing.T) {
+	sp, err := buildSeatbelt(seatbeltCtx(t, validSeatbeltOptions))
+	if err != nil {
+		t.Fatalf("buildSeatbelt: %v", err)
+	}
+	want := []string{"cap-drop", "cgroup-quotas", "no-new-privileges", "non-root", "readonly-rootfs", "tmpfs"}
+	if len(sp.ReducedPosture) != len(want) {
+		t.Fatalf("ReducedPosture = %v, want %d values", sp.ReducedPosture, len(want))
+	}
+	for i, w := range want {
+		if sp.ReducedPosture[i] != w {
+			t.Errorf("ReducedPosture[%d] = %q, want %q", i, sp.ReducedPosture[i], w)
+		}
+	}
+}
+
 // TestBuildSeatbelt_CwdMode_ReadOnlyFlag pins the cwd mount read-only flag for
 // both a "ro" (read-only mount) and "rw" (writable mount) profile cwd mode.
 func TestBuildSeatbelt_CwdMode_ReadOnlyFlag(t *testing.T) {
